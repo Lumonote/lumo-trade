@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -29,16 +30,62 @@ SCORING_CODE_FILES = (
     'data_store/price_provenance.py', 'data_store/scoring_snapshot_repo.py',
     'data_store/opportunity_repo.py',
 )
+SCORING_MANIFEST_FILENAME = 'scoring_code_manifest.json'
+SCORING_MANIFEST_SCHEMA = 1
+SCORING_HASH_ALGORITHM = 'sha256_file_manifest_v1'
+
+
+def _manifest_code_hash(file_hashes: dict) -> str:
+    payload = {'algorithm': SCORING_HASH_ALGORITHM, 'files': file_hashes}
+    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_scoring_code_manifest(source_root=None) -> dict:
+    """Fingerprint source at build time without distributing plaintext code."""
+    root = Path(source_root) if source_root is not None else Path(__file__).resolve().parent.parent
+    files = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+             for name in SCORING_CODE_FILES}
+    return {'schema_version': SCORING_MANIFEST_SCHEMA,
+            'algorithm': SCORING_HASH_ALGORITHM, 'ruleset_version': RULESET_VERSION,
+            'files': files, 'scoring_code_hash': _manifest_code_hash(files)}
+
+
+def _validated_manifest_hash(manifest) -> str:
+    if (not isinstance(manifest, dict)
+            or type(manifest.get('schema_version')) is not int
+            or manifest['schema_version'] != SCORING_MANIFEST_SCHEMA
+            or manifest.get('algorithm') != SCORING_HASH_ALGORITHM
+            or manifest.get('ruleset_version') != RULESET_VERSION):
+        raise ValueError('Invalid bundled scoring code manifest version')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != set(SCORING_CODE_FILES):
+        raise ValueError('Incomplete bundled scoring code manifest')
+    if any(not isinstance(value, str) or len(value) != 64
+           or any(char not in '0123456789abcdef' for char in value)
+           for value in files.values()):
+        raise ValueError('Invalid bundled scoring code file digest')
+    digest = _manifest_code_hash(files)
+    if manifest.get('scoring_code_hash') != digest:
+        raise ValueError('Bundled scoring code manifest integrity mismatch')
+    return digest
 
 
 def scoring_code_hash() -> str:
-    """Invalidate a gate when scorer, indicator, replay or rule code changes."""
-    root = Path(__file__).resolve().parent.parent
-    digest = hashlib.sha256()
-    for name in SCORING_CODE_FILES:
-        digest.update(name.encode())
-        digest.update((root / name).read_bytes())
-    return digest.hexdigest()
+    """Use fresh source hashes in development and build evidence in frozen apps.
+
+    PyInstaller's ``__file__`` names a virtual .py path inside the bundle even
+    when the module exists only in PYZ. Never read that path as source. Missing
+    or corrupt build evidence must reject validation, not invent a code hash.
+    """
+    if getattr(sys, 'frozen', False):
+        root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+        try:
+            manifest = json.loads((root / SCORING_MANIFEST_FILENAME).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise ValueError('Bundled scoring code manifest is missing or unreadable') from exc
+        return _validated_manifest_hash(manifest)
+    return build_scoring_code_manifest()['scoring_code_hash']
 
 
 def candidate_hash(config: dict) -> str:

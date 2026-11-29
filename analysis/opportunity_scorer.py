@@ -453,8 +453,8 @@ class OpportunityScorer:
                 except Exception as e:
                     logger.warning(f"预加载基本面数据失败: {e}")
 
-            from data_store.scoring_snapshot_repo import build_snapshot
-            result['input_snapshot'] = build_snapshot(
+            from analysis.scoring_replay import capture_snapshot
+            result['input_snapshot'] = capture_snapshot(
                 stock_code, historical_data, fundamental_data, market_data, global_hot_news)
 
             fundamental_score, fundamental_details = self._score_fundamental(stock_code, external_data=fundamental_data)

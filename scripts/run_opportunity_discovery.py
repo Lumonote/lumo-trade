@@ -10,6 +10,7 @@ import sys
 import argparse
 import logging
 import json
+import math
 import threading
 import urllib.parse
 from datetime import datetime, timedelta
@@ -1695,8 +1696,14 @@ class OpportunityDiscovery:
                         f"已用: {elapsed:.1f}s | 预计剩余: {remaining:.1f}s"
                     )
 
-        logger.info(f"✓ 完成 {len(scored_stocks)}/{total_count} 只股票的分析")
-        self._emit('stage_done', stage='analyze', detail=f'{len(scored_stocks)}/{total_count}')
+        scored_ok = sum(self._scoring_error(stock) is None for stock in scored_stocks)
+        scored_failed = len(scored_stocks) - scored_ok
+        logger.info(f"分析结束: {len(scored_stocks)}/{total_count} 只；有效评分 {scored_ok}，失败 {scored_failed}")
+        self._emit('stage_done', stage='analyze', detail=f'有效 {scored_ok}/{total_count} · 失败 {scored_failed}')
+        if not scored_ok:
+            reason = self._scoring_error(scored_stocks[0]) if scored_stocks else '没有分析结果'
+            self._close_resources()
+            raise RuntimeError(f'本次 {total_count} 只股票均未取得有效评分，未发布报告或推荐。首个错误: {reason}')
 
         scored_stocks = self._filter_st_candidates(scored_stocks, "评分结果清洗")
 
@@ -1704,14 +1711,12 @@ class OpportunityDiscovery:
         logger.info(f"\n步骤3: 正在进行漏斗筛选...")
         self._emit('stage_start', stage='funnel')
 
-        filter_results = []
-        for stock_data in scored_stocks:
-            filter_result = self.filter.apply_all_filters(stock_data)
-            filter_results.append(filter_result)
+        filter_results = self._filter_scored_results(scored_stocks)
+        report_results = [result for result in filter_results if not result.get('analysis_failed')]
 
         # 统计筛选结果
-        passed_count = len(filter_results)  # v8.0: 所有股票都通过（无淘汰）
-        risk_count = sum(1 for r in filter_results if r.get('risk_warnings', []))
+        passed_count = sum(bool(result.get('passed')) for result in filter_results)
+        risk_count = sum(1 for r in report_results if r.get('risk_warnings', []))
         logger.info(f"✓ 评估完成: {passed_count} 只股票，其中 {risk_count} 只有风险标记")
         self._emit('stage_done', stage='funnel', detail=f'{passed_count} 只 · 风险标记 {risk_count}')
 
@@ -1720,7 +1725,7 @@ class OpportunityDiscovery:
             logger.info("\n附加: 正在采集板块相关新闻（基于通过股票的板块Top）...")
             sector_freq = {}
             # 优先使用通过筛选的股票，若为空则使用全部结果
-            base_list = [r for r in filter_results if r.get('passed', False)] or filter_results
+            base_list = [r for r in report_results if r.get('passed', False)]
             for r in base_list:
                 sd = (r.get('scoring_result') or {}).get('details', {})
                 secd = sd.get('sector') or {}
@@ -1812,7 +1817,7 @@ class OpportunityDiscovery:
 
                     # v8.0: 所有股票都通过（无淘汰），按分数降序选Top进行LLM分析
                     passed_stocks = [
-                        r for r in filter_results
+                        r for r in report_results
                         if (
                             r.get('scoring_result', {}).get('total_score', 0) >= 65 or
                             (r.get('scoring_result', {}).get('total_score', 0) >= 60 and
@@ -1879,7 +1884,8 @@ class OpportunityDiscovery:
         # 额外步骤：为Top10股票补充具体新闻/入选原因
         logger.info(f"\n步骤3.8: 为Top10股票补充具体新闻/入选原因...")
         # v8.0: 所有股票都通过，直接按分数排序选Top10
-        all_stocks = [r for r in filter_results if '超大市值过滤' not in r.get('scoring_result', {}).get('exclusion_flags', [])]
+        all_stocks = [r for r in report_results if r.get('passed') and
+                      '超大市值过滤' not in r.get('scoring_result', {}).get('exclusion_flags', [])]
         top_stocks = sorted(all_stocks, key=lambda x: x.get('final_score', 0), reverse=True)[:10]
         news_fail_streak = 0
         news_collection_disabled = False
@@ -2071,14 +2077,18 @@ class OpportunityDiscovery:
             'ruleset_version': self._ruleset_version(),
             'config_hash': self._scoring_config_hash(),
             'candidates': len(hot_stocks),
-            'analyzed': len(scored_stocks),
+            'analyzed': scored_ok,
+            'scored_ok': scored_ok,
+            'scored_failed': scored_failed,
             'extra': {
                 'hot_sector_snapshot_id': getattr(self, 'latest_hot_sector_snapshot_id', None),
+                'scored_ok': scored_ok,
+                'scored_failed': scored_failed,
             },
         }
 
         report_path = self.report_generator.generate_report(
-            analysis_results=filter_results,
+            analysis_results=report_results,
             report_title="投资机会挖掘报告",
             global_hot_news=self.global_hot_news,
             sector_hot_news=self.sector_hot_news,
@@ -2097,7 +2107,7 @@ class OpportunityDiscovery:
         logger.info("🎉 投资机会挖掘完成！")
         logger.info("=" * 60)
         logger.info(f"总耗时: {duration:.1f} 秒")
-        logger.info(f"分析股票: {len(scored_stocks)} 只")
+        logger.info(f"有效评分: {scored_ok} 只；分析失败: {scored_failed} 只")
         logger.info(f"通过筛选: {passed_count} 只")
         logger.info(f"报表路径: {report_path}")
         if top_report_path:
@@ -2309,12 +2319,47 @@ class OpportunityDiscovery:
 
         except Exception as e:
             logger.error(f"分析 {stock_code} ({stock_name}) 失败: {e}")
-            return None
+            return self._build_failed_stock_result(hot_stock, f'分析异常: {e}')
+
+    @staticmethod
+    def _scoring_error(stock: Dict) -> Optional[str]:
+        scoring = stock.get('scoring_result') if isinstance(stock, dict) else None
+        if not isinstance(scoring, dict) or not scoring:
+            return '缺少评分结果'
+        if scoring.get('error'):
+            return str(scoring['error'])
+        total = scoring.get('combined_score', scoring.get('total_score'))
+        if isinstance(total, bool):
+            return '总分无效'
+        try:
+            if not math.isfinite(float(total)):
+                return '总分无效'
+        except (TypeError, ValueError):
+            return '缺少有效总分'
+        if not isinstance(scoring.get('scores'), dict) or not scoring['scores']:
+            return '缺少维度评分'
+        return None
+
+    def _filter_scored_results(self, scored_stocks: List[Dict]) -> List[Dict]:
+        results = []
+        for stock in scored_stocks:
+            error = self._scoring_error(stock)
+            if error:
+                diagnostic = self._build_failed_stock_result(stock, error)
+                diagnostic.update({'passed': False, 'analysis_failed': True,
+                                   'final_score': None, 'rating': '不可用',
+                                   'eliminated_at_stage': -1, 'filter_history': [],
+                                   'risk_warnings': ['评分失败: ' + error],
+                                   'elimination_reason': error})
+                results.append(diagnostic)
+            else:
+                results.append(self.filter.apply_all_filters(stock))
+        return results
 
     def _build_failed_stock_result(self, hot_stock: Dict, error_message: str) -> Dict:
         """构造统一的失败结果，避免单股异常拖垮整体流程。"""
         return {
-            'stock_code': hot_stock.get('code', ''),
+            'stock_code': hot_stock.get('stock_code') or hot_stock.get('code', ''),
             'name': hot_stock.get('name', '未知'),
             'exchange': hot_stock.get('exchange', 'UNKNOWN'),
             'popularity_score': hot_stock.get('popularity_score', 0),
@@ -2326,9 +2371,11 @@ class OpportunityDiscovery:
             'sector_rank': hot_stock.get('sector_rank'),
             'sector_stock_rank': hot_stock.get('sector_stock_rank'),
             'scoring_result': {
-                'total_score': 0,
-                'rating': 'C',
-                'error': error_message
+                'total_score': None,
+                'rating': '不可用',
+                'scores': {},
+                'degraded': True,
+                'error': error_message,
             }
         }
 
@@ -2375,7 +2422,7 @@ class OpportunityDiscovery:
                 )
 
             if result_holder['result']:
-                outcome_ok = True
+                outcome_ok = self._scoring_error(result_holder['result']) is None
                 return result_holder['result']
 
             return self._build_failed_stock_result(hot_stock, '分析失败')
