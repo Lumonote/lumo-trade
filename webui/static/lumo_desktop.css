@@ -7075,8 +7075,6 @@ body[data-page="market_cloud"] .mc-empty {
 .screener-actions label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }
 .screener-actions select { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface, #fff); color: var(--ink); font: inherit; }
 .screener-note { font-size: 0.78rem; margin: 4px 0; }
-.screener-hits { max-width: 300px; }
-.screener-hits .quant-type-tag { margin: 1px 2px 1px 0; }
 #scrResultTable td small { color: var(--muted); margin-left: 2px; }
 
 /* 条件选股:窄分组内覆盖 capital-filter-grid 的宽页固定四列模板(修复输入框溢出遮挡) */
@@ -7283,6 +7281,15 @@ body[data-page="market_cloud"] .mc-empty {
 .scr-result-wrap { overflow: auto; max-height: 68vh; }
 .scr-result-table { font-size: 12px; }
 .scr-result-table th, .scr-result-table td { padding: 7px 9px; white-space: nowrap; }
+/* 命中证据在列内完整换行，避免长标签覆盖右侧操作按钮。 */
+.scr-result-table .screener-hits {
+  width: 300px; min-width: 260px; max-width: 300px;
+  white-space: normal; text-align: left;
+}
+.scr-result-table .screener-hits .quant-type-tag {
+  display: block; width: fit-content; max-width: 100%; margin: 2px 0;
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.5; border-radius: 8px;
+}
 .scr-result-table th { position: sticky; top: 0; z-index: 2; background: #f1f5f9; }
 .scr-result-table th.sortable-col { cursor: pointer; user-select: none; }
 .scr-result-table th.sortable-col:hover { background: #e2e8f0; color: var(--ink); }
