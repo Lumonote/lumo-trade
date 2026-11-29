@@ -118,6 +118,23 @@ def test_save_run_duplicate_codes_keep_first(conn):
     assert len(rows) == 2  # 重复 code 不炸、保留先到(高分)行
 
 
+def test_invalid_snapshot_rolls_back_whole_run_and_preserves_outer_transaction(conn):
+    from data_store import opportunity_repo as repo
+
+    conn.execute('BEGIN')
+    original = repo.save_run(_meta(), _items())
+    broken = _items()
+    broken[1]['input_snapshot'] = {'content_hash': 'invalid'}
+    with pytest.raises(ValueError, match='integrity'):
+        repo.save_run(_meta(), broken, hot_news=[{'title': 'rollback example', 'heat': 1}])
+    assert [row['id'] for row in repo.list_runs()] == [original]
+    assert conn.execute('SELECT COUNT(*) FROM opportunity_item').fetchone()[0] == 2
+    assert conn.execute('SELECT COUNT(*) FROM opportunity_hot_news').fetchone()[0] == 0
+    assert conn.in_transaction
+    conn.execute('ROLLBACK')
+    assert repo.list_runs() == []
+
+
 def test_build_items_projection_from_discovery_results(conn):
     from data_store import opportunity_repo as repo
 
@@ -293,6 +310,8 @@ def test_stock_pool_reads_moneyflow_snapshot_at_top_n_0(conn):
 def test_stock_pool_computes_post_selection_return(conn):
     """入选后涨幅 = (最新收盘 - 首次入选次日开盘) / 次日开盘 * 100。"""
     from data_store import opportunity_repo as repo
+    conn.executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                     [(day,) for day in ('20260609', '20260610', '20260611', '20260612')])
 
     repo.save_run(_meta(run_at="2026-06-09T10:00:00"), [
         {"code": "000001", "name": "平安银行", "total_score": 88.0, "rating": "A",
@@ -302,16 +321,20 @@ def test_stock_pool_computes_post_selection_return(conn):
     for ts, op, cl in [
         ("2026-06-09 00:00:00", 9.5, 9.8),   # 入选当日,不作买入基准
         ("2026-06-10 00:00:00", 10.0, 10.4),  # 次日开盘买入 = 10.0
+        ("2026-06-11 00:00:00", 10.4, 10.8),
         ("2026-06-12 00:00:00", 10.8, 11.0),  # 最新收盘 = 11.0
     ]:
         conn.execute(
-            "INSERT INTO ohlcv (code, frequency, ts, open, close) VALUES (?, '1d', ?, ?, ?)",
-            ("000001", ts, op, cl),
+            "INSERT INTO ohlcv (code, frequency, ts, open, high, low, close, volume,source,adjustment,batch_id,fetched_at) "
+            "VALUES (?, '1d', ?, ?, ?, ?, ?,100,'eastmoney','qfq','batch','2026-06-13')",
+            ("000001", ts, op, max(op, cl) + 1, min(op, cl) - 1, cl),
         )
 
     stocks = repo.stock_pool(limit=10)
     row = next(s for s in stocks if s["code"] == "000001")
     assert row["post_select_return_pct"] == pytest.approx(10.0)
+    assert row['price_basis_status'] == 'verified_qfq'
+    assert row['execution_status'] == 'daily_bar_fill_unverified'
 
 
 def test_stock_pool_post_selection_return_none_without_prices(conn):
@@ -370,9 +393,11 @@ def test_stock_pool_average_change_pct(conn):
     assert stocks["600999"]["avg_change_pct"] is None
 
 
-def test_stock_pool_post_selection_return_prefers_market_daily(conn):
-    """有全市场日线时走 market_daily,并带出买入基准日/现价日期。"""
+def test_stock_pool_raw_market_daily_is_diagnostic_only(conn):
+    """未复权全市场日线只能展示诊断值，不冒充已验证涨幅。"""
     from data_store import opportunity_repo as repo
+    conn.executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                     [(day,) for day in ('20260609', '20260610', '20260611', '20260612')])
 
     repo.save_run(_meta(run_at="2026-06-09T10:00:00"), [
         {"code": "000001", "name": "平安银行", "total_score": 88.0, "change_pct": 1.5},
@@ -381,7 +406,9 @@ def test_stock_pool_post_selection_return_prefers_market_daily(conn):
     _seed_market_daily(conn, "20260612", extra=[("000001.SZ", 11.5, 12.0)])
 
     row = next(s for s in repo.stock_pool(limit=10) if s["code"] == "000001")
-    assert row["post_select_return_pct"] == pytest.approx(20.0)  # 10.0 开盘 → 12.0 收盘
+    assert row["post_select_return_pct"] is None
+    assert row['diagnostic_return_pct'] == pytest.approx(20.0)
+    assert row['price_basis_status'] == 'raw_unadjusted'
     assert row["entry_date"] == "2026-06-10"
     assert row["price_date"] == "2026-06-12"
     assert row["price_source"] == "market_daily"
@@ -405,6 +432,8 @@ def test_stock_pool_post_selection_return_ignores_index_rows(conn):
 def test_stock_pool_post_selection_return_falls_back_to_ohlcv(conn):
     """全市场日线覆盖不到的股票(如退市/停牌)回退本地 ohlcv,并标注来源。"""
     from data_store import opportunity_repo as repo
+    conn.executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                     [(day,) for day in ('20260609', '20260610', '20260611', '20260612')])
 
     repo.save_run(_meta(run_at="2026-06-09T10:00:00"), [
         {"code": "000001", "name": "平安银行", "total_score": 88.0, "change_pct": 1.5},
@@ -412,10 +441,12 @@ def test_stock_pool_post_selection_return_falls_back_to_ohlcv(conn):
     _seed_market_daily(conn, "20260610")   # 全市场有行情,但没有 000001
     _seed_market_daily(conn, "20260612")
     for ts, op, cl in [("2026-06-10 00:00:00", 10.0, 10.4),
+                       ("2026-06-11 00:00:00", 10.4, 10.8),
                        ("2026-06-12 00:00:00", 10.8, 11.0)]:
         conn.execute(
-            "INSERT INTO ohlcv (code, frequency, ts, open, close) VALUES (?, '1d', ?, ?, ?)",
-            ("000001", ts, op, cl),
+            "INSERT INTO ohlcv (code, frequency, ts, open, high, low, close, volume,source,adjustment,batch_id,fetched_at) "
+            "VALUES (?, '1d', ?, ?, ?, ?, ?,100,'eastmoney','qfq','batch','2026-06-13')",
+            ("000001", ts, op, max(op, cl) + 1, min(op, cl) - 1, cl),
         )
 
     row = next(s for s in repo.stock_pool(limit=10) if s["code"] == "000001")

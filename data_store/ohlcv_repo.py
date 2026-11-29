@@ -11,6 +11,7 @@ from typing import Iterable, Optional
 import pandas as pd
 
 from data_store.connection import get_conn
+from data_store.price_provenance import price_basis_status
 
 
 _COLUMNS = ("timestamps", "open", "high", "low", "close", "volume", "amount")
@@ -31,6 +32,7 @@ def upsert_df(code: str, frequency: str, df: pd.DataFrame) -> int:
         if col not in work.columns:
             work[col] = None
     work["ts"] = pd.to_datetime(work["timestamps"]).dt.strftime("%Y-%m-%d %H:%M:%S")
+    provenance = df.attrs.get("price_provenance") or {}
     rows: Iterable = (
         (
             code,
@@ -42,28 +44,36 @@ def upsert_df(code: str, frequency: str, df: pd.DataFrame) -> int:
             _to_float(r.close),
             _to_float(r.volume),
             _to_float(r.amount),
+            provenance.get("source"), provenance.get("adjustment", "unknown"),
+            provenance.get("batch_id"), provenance.get("fetched_at"),
+            df.attrs.get("amount_unit"), df.attrs.get("volume_unit"),
         )
         for r in work.itertuples(index=False)
     )
     conn = get_conn()
     cur = conn.executemany(
         """
-        INSERT INTO ohlcv(code, frequency, ts, open, high, low, close, volume, amount)
-        VALUES(?,?,?,?,?,?,?,?,?)
+        INSERT INTO ohlcv(code, frequency, ts, open, high, low, close, volume, amount,
+                          source, adjustment, batch_id, fetched_at, amount_unit, volume_unit)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(code, frequency, ts) DO UPDATE SET
           open=excluded.open, high=excluded.high, low=excluded.low,
-          close=excluded.close, volume=excluded.volume, amount=excluded.amount
+          close=excluded.close, volume=excluded.volume, amount=excluded.amount,
+          source=excluded.source, adjustment=excluded.adjustment,
+          batch_id=excluded.batch_id, fetched_at=excluded.fetched_at,
+          amount_unit=excluded.amount_unit, volume_unit=excluded.volume_unit
         """,
         list(rows),
     )
     return cur.rowcount if cur.rowcount is not None else len(work)
 
 
-def load_dataframe(code: str, frequency: str, limit: Optional[int] = None, *, start: Optional[str] = None, end: Optional[str] = None) -> pd.DataFrame:
+def load_dataframe(code: str, frequency: str, limit: Optional[int] = None, *, start: Optional[str] = None, end: Optional[str] = None, require_verified: bool = False) -> pd.DataFrame:
     """Return OHLCV as a DataFrame with the 7 canonical columns sorted ascending."""
     conn = get_conn()
     sql = (
-        "SELECT ts AS timestamps, open, high, low, close, volume, amount "
+        "SELECT ts AS timestamps, open, high, low, close, volume, amount, "
+        "source, adjustment, batch_id, fetched_at, amount_unit, volume_unit "
         "FROM ohlcv WHERE code=? AND frequency=?"
     )
     params: tuple = (code, frequency)
@@ -81,6 +91,16 @@ def load_dataframe(code: str, frequency: str, limit: Optional[int] = None, *, st
     df = pd.read_sql_query(sql, conn, params=params, parse_dates=["timestamps"])
     if limit:
         df = df.iloc[::-1].reset_index(drop=True)
+    metadata = df[["source", "adjustment", "batch_id", "fetched_at"]].drop_duplicates()
+    provenance = metadata.iloc[0].to_dict() if len(metadata) == 1 else {"mixed": len(metadata) > 1}
+    units = {key: df[key].iloc[0] if len(df) and df[key].nunique(dropna=False) == 1 else "unknown"
+             for key in ("amount_unit", "volume_unit")}
+    df = df[list(_COLUMNS)]
+    df.attrs.update(units)
+    df.attrs["price_provenance"] = provenance
+    df.attrs["price_provenance"] = price_basis_status(df)
+    if require_verified and not df.attrs["price_provenance"]["verified"]:
+        df = df.iloc[:0].copy()
     return df
 
 

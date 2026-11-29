@@ -168,6 +168,19 @@ def test_backtest_patterns_empty_candidates_is_not_ok():
     assert "error" in result
 
 
+def test_shorter_completed_horizon_is_kept_without_longest_horizon():
+    result = backtest_patterns(
+        query_curve=list(range(10)),
+        candidates=[{'stock_code': '600001', 'symbol': 'sh600001'}],
+        fetch_klines=lambda symbol, limit: ('name', _klines(_ramp(10, 15))),
+        window_days=10, horizons=(5, 10, 20), min_gap_days=5,
+    )
+    by_horizon = {row['horizon']: row for row in result['horizons']}
+    assert by_horizon[5]['count'] == 1
+    assert by_horizon[10]['count'] == 0
+    assert by_horizon[20]['count'] == 0
+
+
 def test_backtest_patterns_rejects_short_query():
     result = backtest_patterns(
         query_curve=[1.0],

@@ -113,7 +113,7 @@ class OpportunityFilter:
         'turtle_trading_system': '海龟交易',
         'atr_momentum': 'ATR动量',
         'cta_trend_strategy': 'CTA趋势',
-        'machine_learning_rf': '机器学习RF',
+        'machine_learning_rf': '多因子模型',
         'multi_factor_alpha': '多因子Alpha',
         'pairs_trading_arbitrage': '配对交易套利',
         'hft_microstructure': '高频微结构',

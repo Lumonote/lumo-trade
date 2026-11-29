@@ -86,6 +86,10 @@ def replace_day(report_date: Any, records: Iterable[Dict[str, Any]]) -> int:
     try:
         conn.execute("DELETE FROM backtest_recommendation WHERE report_date=?", (date,))
         _insert_rows(conn, rows, on_conflict='update')
+        conn.execute(
+            'INSERT INTO backtest_report(report_date,completed_at,row_count) VALUES(?,?,?) '
+            'ON CONFLICT(report_date) DO UPDATE SET completed_at=excluded.completed_at,row_count=excluded.row_count',
+            (date, _dt.datetime.now().isoformat(timespec='seconds'), len(rows)))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -158,6 +162,94 @@ def save_df(df) -> int:
     return upsert_rows(df.to_dict(orient='records'), on_conflict='update')
 
 
+def decision_calendar(conn=None) -> List[str]:
+    """Read local confirmed sessions only; never fetch quotes during statistics."""
+    conn = conn if conn is not None else get_conn()
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    days = set()
+    if 'trade_calendar' in tables:
+        days.update(str(r[0]) for r in conn.execute('SELECT cal_date FROM trade_calendar WHERE is_open=1'))
+    if 'market_daily' in tables:
+        days.update(str(r[0]) for r in conn.execute('SELECT DISTINCT trade_date FROM market_daily'))
+    return sorted(days)
+
+
+def select_decisions(frame, calendar=None, report_dates=None):
+    from analysis.recommendation_decisions import select_latest_decisions
+    if calendar is None:
+        calendar = decision_calendar()
+    if report_dates is None:
+        conn = get_conn()
+        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='backtest_report'").fetchone()
+        report_dates = [r[0] for r in conn.execute('SELECT report_date FROM backtest_report')] if exists else []
+    return select_latest_decisions(frame, calendar, report_dates)
+
+
+def load_decisions_df(start_date: Optional[str] = None, end_date: Optional[str] = None):
+    """Select whole decisions before interval/score/outcome filtering."""
+    frame = select_decisions(load_df())
+    coverage = dict(frame.attrs.get('decision_coverage', {}))
+    conn = get_conn()
+    has_audit = conn.execute("SELECT 1 FROM sqlite_master WHERE name='backtest_audit_run'").fetchone()
+    audit = (conn.execute('SELECT audit_id FROM backtest_audit_run ORDER BY applied_at DESC LIMIT 1').fetchone()
+             if has_audit else None)
+    frame['return_audit_status'] = 'legacy_unverified'
+    frame['return_5d_verified'] = False
+    if audit:
+        import pandas as pd
+        for horizon in (1, 3, 5, 10):
+            values = pd.read_sql_query(
+                'SELECT report_date,code,validated_return,price_basis_status,execution_status '
+                'FROM backtest_return_audit WHERE audit_id=? AND horizon=?', conn,
+                params=(audit[0], horizon))
+            values = values.rename(columns={
+                'validated_return': f'_validated_{horizon}d',
+                'price_basis_status': f'price_basis_{horizon}d',
+                'execution_status': f'execution_status_{horizon}d'})
+            frame = frame.merge(values, on=['report_date', 'code'], how='left')
+            frame[f'legacy_return_{horizon}d'] = frame[f'return_{horizon}d']
+            frame[f'return_{horizon}d'] = frame.pop(f'_validated_{horizon}d')
+        frame['return_audit_status'] = audit[0]
+        frame['return_5d_verified'] = frame['price_basis_5d'].isin(['verified_qfq', 'verified_hfq']) & frame.return_5d.notna()
+    calendar = decision_calendar(conn)
+    from analysis.recommendation_decisions import _day
+    days = sorted({day for value in calendar if (day := _day(value)) is not None})
+    positions = {day: index for index, day in enumerate(days)}
+    frame['return_5d_exit_date'] = frame.entry_date.map(
+        lambda day: days[positions[day] + 4] if day in positions and positions[day] + 4 < len(days) else None)
+    if start_date:
+        frame = frame[frame.report_date >= _norm_date(start_date)]
+    if end_date:
+        frame = frame[frame.report_date <= _norm_date(end_date)]
+    frame.attrs['decision_coverage'] = coverage
+    return frame
+
+
+def update_return_rows(records: Iterable[Dict[str, Any]]) -> int:
+    """Update derived returns only; never restore deleted or overwrite new recommendations."""
+    columns = ('buy_price', 'return_1d', 'return_3d', 'return_5d', 'return_10d')
+    rows = []
+    for record in records:
+        date, code = _norm_date(record.get('report_date')), _norm_code(record.get('code'))
+        if date and code:
+            rows.append(tuple(_clean(record.get(c)) for c in columns) +
+                        (_dt.datetime.now().isoformat(timespec='seconds'), date, code))
+    if not rows:
+        return 0
+    conn = get_conn()
+    conn.execute('BEGIN')
+    try:
+        cursor = conn.executemany(
+            'UPDATE backtest_recommendation SET ' +
+            ','.join(f'{c}=?' for c in columns) +
+            ',updated_at=? WHERE report_date=? AND code=?', rows)
+        conn.execute('COMMIT')
+    except Exception:
+        conn.execute('ROLLBACK')
+        raise
+    return int(cursor.rowcount or 0)
+
+
 def delete_by_name(name: str) -> int:
     cur = get_conn().execute(
         "DELETE FROM backtest_recommendation WHERE name=?", (str(name),))
@@ -173,6 +265,10 @@ def seed_from_legacy_csv_if_empty(csv_path: Optional[str] = None) -> int:
     """
     if count() > 0:
         return 0
+    conn = get_conn()
+    has_manifest = conn.execute("SELECT 1 FROM sqlite_master WHERE name='backtest_report'").fetchone()
+    if has_manifest and conn.execute('SELECT 1 FROM backtest_report LIMIT 1').fetchone():
+        return 0  # An explicitly empty completed report is not an uninitialized store.
 
     candidates: List[str] = []
     if csv_path:

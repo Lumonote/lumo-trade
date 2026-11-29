@@ -28,9 +28,9 @@ CSV_HEADER = "report_date,filename,rank,code,name,score,quant_score,return_5d\n"
 def _write_csv(directory, name, rows):
     directory.mkdir(parents=True, exist_ok=True)
     lines = [CSV_HEADER]
-    for r in rows:
+    for index, r in enumerate(rows):
         lines.append(
-            f"{r['date']},f.md,1,{r.get('code', '600000')},X,{r['score']},"
+            f"{r['date']},f.md,1,{r.get('code', str(600000 + index))},X,{r['score']},"
             f"{'' if r.get('quant') is None else r['quant']},"
             f"{'' if r.get('ret') is None else r['ret']}\n"
         )
@@ -372,3 +372,26 @@ def test_report_window_absent_when_history_too_short(tmp_path, monkeypatch):
     health = ScoringHealthService([tmp_path]).health()
     assert health["available"] is True
     assert health["report_window"] is None
+
+
+def test_health_selects_last_report_before_return_availability(tmp_path):
+    conn_mod.get_conn().executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                                    [('20260612',), ('20260615',)])
+    btr.replace_day('2026-06-12', [{'code': '600001', 'score': 90, 'return_5d': 50}])
+    btr.replace_day('2026-06-14', [{'code': '600002', 'score': 80, 'return_5d': None}])
+    health = ScoringHealthService([tmp_path]).health()
+    assert health['total_rows'] == 1
+    assert health['baseline']['full']['evaluable'] == 0
+    assert health['decision_coverage']['superseded_or_duplicate_rows'] == 1
+    assert health['outcome_coverage']['missing_marks'] == 1
+    assert health['warnings']['archived_returns_unverified'] is True
+
+
+def test_completed_empty_report_does_not_resurrect_legacy_csv(tmp_path):
+    _write_csv(tmp_path / 'backtest', 'recommendations.csv',
+               [{'date': '2026-06-12', 'score': 90, 'quant': 80, 'ret': 99}])
+    btr.replace_day('2026-06-14', [])
+    health = ScoringHealthService([tmp_path]).health()
+    assert health['available'] is False
+    assert health['source'] == 'sqlite'
+    assert health['decision_coverage']['empty_decision_days'] == 1

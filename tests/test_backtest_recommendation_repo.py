@@ -107,6 +107,32 @@ def test_load_df_empty_has_columns(tmp_db):
     assert list(df.columns) == list(btr.DF_COLUMNS)
 
 
+def test_latest_empty_report_suppresses_previous_entry_decision(tmp_db):
+    conn_mod.get_conn().executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                                    [('20260612',), ('20260615',)])
+    btr.replace_day('2026-06-12', [_rec(report_date='2026-06-12')])
+    btr.replace_day('2026-06-14', [])
+    result = btr.load_decisions_df()
+    assert result.empty
+    assert result.attrs['decision_coverage']['empty_decision_days'] == 1
+    assert len(btr.load_df()) == 1  # historical source rows remain intact
+
+
+def test_explicit_empty_store_does_not_resurrect_legacy_csv(tmp_db):
+    csv = tmp_db / 'legacy.csv'
+    pd.DataFrame([_rec()]).to_csv(csv, index=False)
+    btr.replace_day('2026-07-01', [])
+    assert btr.seed_from_legacy_csv_if_empty(str(csv)) == 0
+
+
+def test_date_filter_applied_after_whole_decision_selection(tmp_db):
+    conn_mod.get_conn().executemany('INSERT INTO trade_calendar(cal_date,is_open) VALUES(?,1)',
+                                    [('20260612',), ('20260615',)])
+    btr.replace_day('2026-06-12', [_rec(report_date='2026-06-12', return_5d=100)])
+    btr.replace_day('2026-06-14', [_rec(report_date='2026-06-14', code='600002')])
+    assert btr.load_decisions_df(end_date='2026-06-12').empty
+
+
 def test_prepare_backtest_history_reads_sqlite(tmp_db):
     """报告生成器的历史回测统计必须从 SQLite 读,不再依赖 results/ CSV。"""
     rows = [_rec(report_date=f'2026-06-{d:02d}', rank=i + 1, code=f'{600000 + i:06d}',

@@ -24,14 +24,14 @@ def _num(v: Any) -> Optional[float]:
 
 
 def _last(series: Any) -> Optional[float]:
-    """pandas Series 最后一个非 NaN 值 → float，否则 None。"""
+    """读取当前一根的有限数值；不以历史非空值冒充当前指标。"""
     if series is None:
         return None
     try:
-        s = series.dropna() if hasattr(series, "dropna") else pd.Series(series).dropna()
+        s = series if hasattr(series, "iloc") else pd.Series(series)
         if len(s) == 0:
             return None
-        return float(s.iloc[-1])
+        return _num(s.iloc[-1])
     except Exception:  # noqa: BLE001
         return None
 
@@ -50,6 +50,9 @@ def _technical_features(df: Optional[pd.DataFrame]) -> Dict[str, Any]:
             out["confidence_note"] = f"历史仅 {n} 日（需 ≥35 日），技术指标暂不可用"
         return out
     close = df["close"]
+    if _num(close.iloc[-1]) is None:
+        out["confidence_note"] = "最新收盘价缺失，技术指标暂不可用"
+        return out
     out["rsi"] = _last(TA.calculate_rsi(close, 14))
     try:
         _, _, hist = TA.calculate_macd(close)

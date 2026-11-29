@@ -6,6 +6,7 @@
     <title>{{ page_title }} - Lumo Trade</title>
     <script async src="https://cdn.plot.ly/plotly-2.32.0.min.js" charset="utf-8"></script>
     <link rel="stylesheet" href="/static/lumo_desktop.css?v={{ asset_v('lumo_desktop.css') }}" />
+    <link rel="stylesheet" href="/static/lumo_stock_workspace.css?v={{ asset_v('lumo_stock_workspace.css') }}" />
     <link rel="stylesheet" href="/static/lumo_operations.css?v={{ asset_v('lumo_operations.css') }}" />
     <link rel="stylesheet" href="/static/lumo_price_chart.css?v={{ asset_v('lumo_price_chart.css') }}" />
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
@@ -1535,7 +1536,14 @@
           <button id="closeStockContextBtn" class="button secondary compact" type="button">关闭</button>
         </div>
         <div class="modal-body stock-context-body">
-          <nav class="stock-suite-tabs" role="tablist" id="stockSuiteTabs">
+          <nav class="stock-suite-groups" id="stockSuiteGroups" aria-label="分析分组">
+            <button type="button" data-suite-group="overview" aria-pressed="true">总览</button>
+            <button type="button" data-suite-group="trend" aria-pressed="false">趋势量价</button>
+            <button type="button" data-suite-group="capital" aria-pressed="false">资金筹码</button>
+            <button type="button" data-suite-group="fundamental" aria-pressed="false">基本面</button>
+            <button type="button" data-suite-group="research" aria-pressed="false">风险与验证</button>
+          </nav>
+          <nav class="stock-suite-tabs" role="tablist" id="stockSuiteTabs" aria-label="总览分析页签">
             <button data-suite-tab="quick"               class="suite-tab active" type="button">快速信息</button>
             <button data-suite-tab="overview"            class="suite-tab" type="button">综合总览</button>
             <button data-suite-tab="market_cycle"        class="suite-tab" type="button">市场周期</button>
@@ -1766,6 +1774,8 @@
     <script src="/static/lumo_price_chart.js?v={{ asset_v('lumo_price_chart.js') }}"></script>
     <script src="/static/lumo_desktop_kline.js?v={{ asset_v('lumo_desktop_kline.js') }}"></script>
     <script src="/static/lumo_desktop_app.js?v={{ asset_v('lumo_desktop_app.js') }}"></script>
+    <script src="/static/lumo_scoring_audit.js?v={{ asset_v('lumo_scoring_audit.js') }}"></script>
+    <script src="/static/lumo_stock_workspace.js?v={{ asset_v('lumo_stock_workspace.js') }}"></script>
     {% if active_page == 'screener' %}
     <script src="/static/lumo_screener.js?v={{ asset_v('lumo_screener.js') }}"></script>
     {% endif %}

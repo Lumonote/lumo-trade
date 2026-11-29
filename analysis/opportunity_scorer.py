@@ -48,6 +48,8 @@ from analysis.scoring_rules import (
     LIVE_PATTERN_COVERED_RULES, RULESET_VERSION,
     evaluate_shared_rules, is_degraded_quant,
 )
+from analysis.scoring_replay import capture_scoring_inputs, record_component, replay_component
+from analysis.scoring_runtime import active_parameters, candidate_hash, validate_parameters
 
 try:
     from analysis.advanced_analysis import AdvancedAnalyzer
@@ -224,6 +226,9 @@ class OpportunityScorer:
         """初始化打分系统 v4.5"""
         self.RATING_THRESHOLDS = dict(type(self).RATING_THRESHOLDS)
         self.DIMENSION_WEIGHTS = dict(type(self).DIMENSION_WEIGHTS)
+        self.DYNAMIC_WEIGHT_PROFILES = {
+            mode: dict(weights) for mode, weights in type(self).DYNAMIC_WEIGHT_PROFILES.items()
+        }
         self.EXCLUSION_RULES = dict(type(self).EXCLUSION_RULES)
         self._load_runtime_config()
 
@@ -241,6 +246,15 @@ class OpportunityScorer:
             self._init_data_fetcher()
 
     def _load_runtime_config(self):
+        self.runtime_config_metadata = {'version': 'builtin', 'status': 'builtin'}
+        self.RATING_THRESHOLDS = dict(type(self).RATING_THRESHOLDS)
+        self.DIMENSION_WEIGHTS = dict(type(self).DIMENSION_WEIGHTS)
+        self.EXCLUSION_RULES = dict(type(self).EXCLUSION_RULES)
+        # Each scorer owns its profiles. A reload or another instance must never
+        # mutate the class defaults or retain weights from a previous candidate.
+        self.DYNAMIC_WEIGHT_PROFILES = {
+            mode: dict(weights) for mode, weights in type(self).DYNAMIC_WEIGHT_PROFILES.items()
+        }
         # 统一路径(env > user 目录 > 仓库 config),与 auto_backtest 写入侧一致,
         # 避免桌面打包 App 与 CLI 各自读写一份配置导致两侧评分参数漂移。
         try:
@@ -262,36 +276,59 @@ class OpportunityScorer:
             return
 
         try:
+            if not isinstance(config_data, dict):
+                raise ValueError('scoring configuration must be an object')
+            if 'schema_version' in config_data:
+                params = active_parameters(config_data, self.scoring_parameters())
+                self.DYNAMIC_WEIGHT_PROFILES = params['dynamic_weight_profiles']
+                self.DIMENSION_WEIGHTS = dict(self.DYNAMIC_WEIGHT_PROFILES['base'])
+                self.RATING_THRESHOLDS = params['rating_thresholds']
+                self.EXCLUSION_RULES = params['exclusion_rules']
+                self.runtime_config_metadata = {
+                    'version': config_data['version'], 'status': 'active',
+                    'candidate_hash': config_data['candidate_hash'],
+                    'validation_method': config_data['validation']['method'],
+                }
+                logger.info('已加载经样本外验证且显式激活的评分配置: %s', config_path)
+                return
+            # Previously generated optimizer files were never validated and their
+            # dimension_weights did not reach the live dynamic scoring path.
+            if any(key in config_data for key in ('generated_at', 'signals', 'sample_count',
+                                                   'dimension_weights', 'dynamic_weight_profiles')):
+                raise ValueError('legacy/unvalidated optimizer configuration is not active')
             rating_thresholds = config_data.get('rating_thresholds')
+            manual = self.scoring_parameters()
             if isinstance(rating_thresholds, dict):
-                merged = dict(self.RATING_THRESHOLDS)
+                merged = manual['rating_thresholds']
                 for key, value in rating_thresholds.items():
                     if key in merged:
-                        merged[key] = int(value)
-                self.RATING_THRESHOLDS = merged
-
-            dimension_weights = config_data.get('dimension_weights')
-            if isinstance(dimension_weights, dict):
-                merged = dict(self.DIMENSION_WEIGHTS)
-                for key, value in dimension_weights.items():
-                    if key in merged:
-                        merged[key] = float(value)
-                weight_sum = sum(merged.values())
-                if weight_sum > 0:
-                    merged = {k: v / weight_sum for k, v in merged.items()}
-                self.DIMENSION_WEIGHTS = merged
+                        merged[key] = value
 
             exclusion_rules = config_data.get('exclusion_rules')
             if isinstance(exclusion_rules, dict):
-                merged = dict(self.EXCLUSION_RULES)
+                merged = manual['exclusion_rules']
                 for key, value in exclusion_rules.items():
                     if key in merged:
-                        merged[key] = float(value)
-                self.EXCLUSION_RULES = merged
+                        merged[key] = value
+
+            manual = validate_parameters(manual, self.scoring_parameters())
+            self.RATING_THRESHOLDS = manual['rating_thresholds']
+            self.EXCLUSION_RULES = manual['exclusion_rules']
 
             logger.info(f"✓ 已加载运行时评分配置: {config_path}")
+            self.runtime_config_metadata = {'version': 'legacy-manual', 'status': 'manual'}
         except Exception as e:
+            self.runtime_config_metadata = {'version': 'builtin', 'status': 'rejected', 'reason': str(e)}
             logger.warning(f"应用运行时评分配置失败: {e}")
+
+    def scoring_parameters(self) -> Dict:
+        """Return the actual parameters consumed by the scoring path."""
+        return {
+            'dynamic_weight_profiles': {mode: dict(weights)
+                                       for mode, weights in self.DYNAMIC_WEIGHT_PROFILES.items()},
+            'rating_thresholds': dict(self.RATING_THRESHOLDS),
+            'exclusion_rules': dict(self.EXCLUSION_RULES),
+        }
 
     def _init_data_fetcher(self):
         """初始化共享数据获取器"""
@@ -324,6 +361,7 @@ class OpportunityScorer:
                 pass
             self._data_fetcher = None
 
+    @capture_scoring_inputs
     def calculate_comprehensive_score(self, stock_code: str,
                                      historical_data: Optional[pd.DataFrame] = None,
                                      global_hot_news: Optional[list] = None,
@@ -380,6 +418,11 @@ class OpportunityScorer:
             'exclusion_flags': [],
             'score_adjustments': []
         }
+        result['scoring_config'] = {
+            **getattr(self, 'runtime_config_metadata', {'version': 'builtin', 'status': 'builtin'}),
+            'effective_parameters_hash': candidate_hash(self.scoring_parameters()),
+            'ruleset_version': RULESET_VERSION,
+        }
 
         try:
             # 准备历史数据，避免技术面/量化评分为0
@@ -409,6 +452,10 @@ class OpportunityScorer:
                     fundamental_data = collector.get_comprehensive_data()
                 except Exception as e:
                     logger.warning(f"预加载基本面数据失败: {e}")
+
+            from data_store.scoring_snapshot_repo import build_snapshot
+            result['input_snapshot'] = build_snapshot(
+                stock_code, historical_data, fundamental_data, market_data, global_hot_news)
 
             fundamental_score, fundamental_details = self._score_fundamental(stock_code, external_data=fundamental_data)
             result['scores']['fundamental'] = fundamental_score
@@ -512,6 +559,8 @@ class OpportunityScorer:
 
             # 选择动态权重
             weights_used, weight_mode = self._select_dynamic_weights(result)
+            result['weights_used'] = dict(weights_used)
+            result['weight_mode'] = weight_mode
 
             # 计算加权总分（使用动态权重）
             total_score = (
@@ -530,6 +579,7 @@ class OpportunityScorer:
             # v23+ P0-2: 保存基础七维加权分,用于最终单调性硬约束
             # 防止"基础分弱但靠单点爆点冲到 82+"的票污染 A 级
             base_seven_dim_score = total_score
+            result['base_weighted_score'] = round(total_score, 6)
 
             # [已放开] 超大市值惩罚机制 - 用户要求放开大市值限制，不再扣分
 
@@ -666,7 +716,8 @@ class OpportunityScorer:
             # 数据缺失/过期 → None, 共享规则按约定不触发)
             try:
                 from analysis.factor_history import live_extra_factors
-                shared_factors.update(live_extra_factors(stock_code))
+                shared_factors.update(replay_component(
+                    'live_extra_factors', lambda: live_extra_factors(stock_code)))
             except Exception as _fh_exc:  # noqa: BLE001
                 logger.debug(f"{stock_code} v25增量因子跳过: {_fh_exc}")
             shared_hits = evaluate_shared_rules(shared_factors, skip=LIVE_PATTERN_COVERED_RULES)
@@ -864,7 +915,7 @@ class OpportunityScorer:
             result['total_score'] = round(total_score, 2)
             result['rating'] = self._get_rating(total_score)
             result['recommendation'] = self._get_recommendation(result['rating'])
-            result['weights_used'] = weights_used
+            result['weights_used'] = dict(weights_used)
             result['weight_mode'] = weight_mode
 
             # ========== v21 置信度分级标记 ==========
@@ -887,12 +938,12 @@ class OpportunityScorer:
 
             if self.advanced_analyzer is not None and historical_data is not None:
                 try:
-                    advanced_result = self.advanced_analyzer.full_analysis(
+                    advanced_result = replay_component('advanced_analysis', lambda: self.advanced_analyzer.full_analysis(
                         stock_code=stock_code,
                         historical_data=historical_data,
                         fundamental_data=fundamental_data,
                         market_data=market_data
-                    )
+                    ))
                     result['advanced_analysis'] = advanced_result
                     
                     adv_score = advanced_result.get('overall_score', {}).get('final_score', 50)
@@ -922,6 +973,7 @@ class OpportunityScorer:
 
         except Exception as e:
             logger.error(f"计算 {stock_code} 综合评分失败: {e}", exc_info=True)
+            result['error'] = str(e)
 
         return result
 
@@ -975,6 +1027,7 @@ class OpportunityScorer:
             logger.warning(f"{stock_code}: 公共日线源获取失败: {exc}")
         return None
 
+    @record_component
     def _fetch_historical_data(self, stock_code: str) -> Optional[pd.DataFrame]:
         """获取历史K线数据（日线，优先使用统一缓存）"""
         try:
@@ -1211,6 +1264,7 @@ class OpportunityScorer:
         # 超过 90 后, 用 0.6 系数缓收敛, 避免冲到 100
         return min(100.0, 90.0 + (candidate - 90.0) * 0.6)
 
+    @record_component
     def _score_quantitative_models(self, stock_code: str,
                                    historical_data: Optional[pd.DataFrame]) -> Tuple[float, Dict]:
         """
@@ -1610,6 +1664,7 @@ class OpportunityScorer:
         """只要标记因子时的薄封装, 见 ``marker_inputs_from_ohlcv``。"""
         return self.marker_inputs_from_ohlcv(stock_code, historical_data)['factors']
 
+    @record_component
     def _score_technical_analysis(self, stock_code: str,
                                   historical_data: Optional[pd.DataFrame]) -> Tuple[float, Dict]:
         """
@@ -1978,6 +2033,7 @@ class OpportunityScorer:
             logger.error(f"技术分析评分失败: {e}")
             return 45.0, {'error': str(e)}
 
+    @record_component
     def _check_low_position_start(self, stock_code: str,
                                   historical_data: Optional[pd.DataFrame]) -> Tuple[float, Dict]:
         """
@@ -2055,6 +2111,7 @@ class OpportunityScorer:
             logger.warning(f"低位启动检测失败: {e}")
             return 0.0, {}
 
+    @record_component
     def _score_momentum(self, stock_code: str,
                         historical_data: Optional[pd.DataFrame]) -> Tuple[float, Dict]:
         """
@@ -2711,6 +2768,7 @@ class OpportunityScorer:
             logger.debug(f"量价形态检测失败: {e}")
             return result
 
+    @record_component
     def _score_volume_health(self, stock_code: str,
                              historical_data: Optional[pd.DataFrame]) -> Tuple[float, Dict]:
         """
@@ -3062,6 +3120,7 @@ class OpportunityScorer:
             logger.error(f"量价健康度评分失败: {e}")
             return 50.0, {'error': str(e)}
 
+    @record_component
     def _score_liquidity(self, stock_code: str,
                          historical_data: Optional[pd.DataFrame],
                          fundamental_data: Optional[Dict] = None) -> Tuple[float, Dict]:
@@ -3092,17 +3151,23 @@ class OpportunityScorer:
 
             has_amount_data = False
             has_turnover_data = False
+            amount_unit = 'CNY'
             # 从历史数据计算成交额和换手率
             if historical_data is not None and not historical_data.empty:
                 if 'amount' in historical_data.columns and len(historical_data) >= 20:
-                    amount = historical_data['amount']
-                    # 计算20日均成交额
-                    recent_amount = amount.iloc[-20:]
-                    avg_amount_20d = float(recent_amount.mean())
-                    # 计算成交额波动率
-                    if avg_amount_20d > 0:
-                        amount_volatility = float(recent_amount.std() / avg_amount_20d)
-                    has_amount_data = True
+                    # Canonical OHLCV stores CNY yuan. Provider-specific units
+                    # must be explicit; magnitude cannot identify a currency unit.
+                    amount_unit = historical_data.attrs.get('amount_unit', 'CNY')
+                    multiplier = {'CNY': 1., '元': 1., 'yuan': 1., '千元': 1000.,
+                                  '万元': 10000.}.get(amount_unit)
+                    recent_amount = pd.to_numeric(historical_data['amount'].iloc[-20:], errors='coerce')
+                    if (multiplier is not None and np.isfinite(recent_amount).all()
+                            and (recent_amount >= 0).all()):
+                        recent_amount = recent_amount * multiplier
+                        avg_amount_20d = float(recent_amount.mean())
+                        if avg_amount_20d > 0:
+                            amount_volatility = float(recent_amount.std() / avg_amount_20d)
+                        has_amount_data = True
 
                 if 'turnover_rate' in historical_data.columns and len(historical_data) >= 20:
                     turnover = historical_data['turnover_rate']
@@ -3118,17 +3183,14 @@ class OpportunityScorer:
                 else:
                     circ_cap = fundamental_data.get('circulation_market_cap')
                     
-                if isinstance(circ_cap, (int, float)):
+                if isinstance(circ_cap, (int, float)) and np.isfinite(circ_cap):
+                    # FundamentalDataCollector 的嵌套结构用元;热点候选的扁平结构用亿元。
                     circulation_market_cap = float(circ_cap)
+                    if 'financial_indicators' in fundamental_data:
+                        circulation_market_cap /= 100000000.0
 
             # ========== 1. 成交额评分 ==========
-            # 单位转换：根据数值大小判断单位
-            amount_wan = avg_amount_20d
-            if avg_amount_20d > 1e8:  # 可能是元
-                amount_wan = avg_amount_20d / 1e4
-            elif avg_amount_20d > 1e6:  # 可能是元（但较小）
-                amount_wan = avg_amount_20d / 1e4
-            # 如果已经是万元级别则不转换
+            amount_wan = avg_amount_20d / 1e4
 
             if has_amount_data and amount_wan < 1000:
                 score -= 25  # 成交额极低，流动性极差
@@ -3210,6 +3272,8 @@ class OpportunityScorer:
                     'avg_turnover_20d': 0,
                     'amount_volatility': round(amount_volatility, 3),
                     'circulation_market_cap': round(circulation_market_cap, 2),
+                    'amount_unit': amount_unit,
+                    'amount_data_available': False,
                 }
             else:
                 details = {
@@ -3221,6 +3285,7 @@ class OpportunityScorer:
                     'signals': signals,
                     'scoring_method': 'v4.0_liquidity'
                 }
+                details.update(amount_unit=amount_unit, amount_data_available=has_amount_data)
 
             return round(score, 2), details
 
@@ -3307,23 +3372,6 @@ class OpportunityScorer:
                 # if avg_turnover < self.EXCLUSION_RULES.get('min_turnover_rate', 0):
                 #     exclusion_flags.append(f'⚠️ 20日均换手率{avg_turnover:.2f}%，交易不活跃')
 
-            elif historical_data is not None and not historical_data.empty and 'amount' in historical_data.columns:
-                # 降级：从历史数据计算
-                try:
-                    amount = historical_data['amount']
-                    if len(amount) >= 20:
-                        avg_amount_20d = float(amount.iloc[-20:].mean())
-                        # 判断单位
-                        if avg_amount_20d > 1e8:
-                            avg_amount_wan = avg_amount_20d / 1e4
-                        else:
-                            avg_amount_wan = avg_amount_20d
-
-                        # if avg_amount_wan < self.EXCLUSION_RULES.get('min_avg_amount_20d', 0):
-                        #     exclusion_flags.append(f'⚠️ 20日均成交额{avg_amount_wan:.0f}万，流动性不足')
-                except Exception:
-                    pass
-
             # ========== 4. 基本面风险检查 ==========
             fund_details = result.get('details', {}).get('fundamental', {})
             profit_yoy = fund_details.get('net_profit_yoy')
@@ -3360,6 +3408,7 @@ class OpportunityScorer:
 
         return exclusion_flags
 
+    @record_component
     def _score_investor_sentiment(self, stock_code: str, momentum_details: Dict = None) -> Tuple[float, Dict]:
         """
         股民情绪评分 (0-100分) - v4.1 游资思维重构版（动态反指标处理）
@@ -3502,6 +3551,7 @@ class OpportunityScorer:
             logger.error(f"股民情绪评分失败: {e}")
             return 50.0, {'error': str(e)}
 
+    @record_component
     def _score_sector_sentiment(self, stock_code: str) -> Tuple[float, Dict]:
         """
         板块情绪评分 (0-100分)
@@ -3533,6 +3583,7 @@ class OpportunityScorer:
             logger.error(f"板块情绪评分失败: {e}")
             return 50.0, {'error': str(e)}
 
+    @record_component
     def _score_fundamental(self, stock_code: str, external_data: Optional[Dict] = None) -> Tuple[float, Dict]:
         """
         基本面评分 (0-100分)
@@ -3577,13 +3628,20 @@ class OpportunityScorer:
             signals = []
 
             pe = indicators.get('pe_ratio')
-            if isinstance(pe, (int, float)):
-                if pe < 20:
+            is_loss = isinstance(pe, str) and '亏损' in pe
+            if isinstance(pe, (int, float)) and np.isfinite(pe):
+                is_loss = pe < 0
+                if 0 < pe < 20:
                     score += 20
-                elif pe <= 40:
+                elif 20 <= pe <= 40:
                     score += 10
                 elif pe > 50:
                     score -= 20
+
+            # 亏损不是低估值,且亏损惩罚不应依赖市值字段是否可用。
+            if is_loss:
+                score -= 20
+                signals.append('⚠️ 业绩亏损')
 
             # 小市值加分 (新增)
             # 逻辑：市值越小越容易被资金推动
@@ -3599,14 +3657,7 @@ class OpportunityScorer:
                 market_cap_yi = round(mv_yi, 2)
 
                 # 仅当PE非亏损时才加分，避免炒作垃圾股
-                is_loss = isinstance(pe, str) and '亏损' in pe
-                if isinstance(pe, (int, float)) and pe < 0:
-                    is_loss = True
-
-                if is_loss:
-                    score -= 20  # 亏损股大幅扣分
-                    signals.append('⚠️ 业绩亏损')
-                else:
+                if not is_loss:
                     if mv_yi < 50:    # 50亿以下，核心加分区间
                         score += 5    # 降低加分 (原15分)
                     elif mv_yi < 100:  # 50-100亿，次级加分
@@ -3621,7 +3672,7 @@ class OpportunityScorer:
                         score -= 5
 
             revenue_yoy = reports.get('revenue_yoy')
-            if isinstance(revenue_yoy, (int, float)):
+            if isinstance(revenue_yoy, (int, float)) and np.isfinite(revenue_yoy):
                 if revenue_yoy > 20:
                     score += 15
                 elif revenue_yoy > 0:
@@ -3630,7 +3681,7 @@ class OpportunityScorer:
                     score -= 15
 
             profit_yoy = reports.get('net_profit_yoy')
-            if isinstance(profit_yoy, (int, float)):
+            if isinstance(profit_yoy, (int, float)) and np.isfinite(profit_yoy):
                 if profit_yoy > 20:
                     score += 15
                 elif profit_yoy > 0:
@@ -3655,6 +3706,7 @@ class OpportunityScorer:
             logger.error(f"基本面评分失败: {e}")
             return 50.0, {'error': str(e)}
 
+    @record_component
     def _score_events(self, stock_code: str, global_hot_news: Optional[list] = None) -> Tuple[float, Dict]:
         """
         消息面评分 (0-100分)
@@ -3802,7 +3854,8 @@ class OpportunityScorer:
             events_details = result.get('details', {}).get('events', {})
             scores = result.get('scores', {})
 
-            position_pct = float(momentum_details.get('position_pct', 0.5) or 0.5)
+            raw_position = momentum_details.get('position_pct', 0.5)
+            position_pct = float(raw_position) if raw_position is not None else 0.5
             momentum_signals = momentum_details.get('signals', [])
             volume_health = vol_health_details.get('volume_health', '一般')
             ma_status = tech_details.get('MA_status', '中性')
@@ -3840,6 +3893,7 @@ class OpportunityScorer:
             logger.warning(f"动态权重选择失败，使用基础权重: {ex}")
             return self.DYNAMIC_WEIGHT_PROFILES['base'], 'base'
 
+    @record_component
     def _score_dragon_tiger(self, stock_code: str, sentiment_details: Dict) -> Tuple[float, Dict]:
         """
         龙虎榜评分 (0-100分)

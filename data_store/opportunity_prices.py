@@ -1,19 +1,15 @@
-"""股票池「入选后涨幅」的价格取数。
+"""股票池入选后估值：仅单批次可验证复权价格进入正式涨幅。
 
-口径:``(最新收盘 - 首次入选次日开盘) / 次日开盘 * 100``,与报告的「次日开盘买入」
-一致。价格面按**每只股票同源**的原则选取,避免把不复权价(market_daily)和前复权价
-(ohlcv)混在一次涨幅计算里:
-
-1. ``market_daily`` —— Tushare 全市场日线,覆盖 5500+ 只、按交易日整批补齐
-   (见 :mod:`data_store.market_daily_fetch`);
-2. ``ohlcv`` —— 本地逐只抓的前复权日线,只覆盖被单独分析过的少数股票,做兜底。
-
-同一只股票的买入价与现价必须来自同一张表;两张表都凑不齐则返回 ``None``
-(前端显示 ``--``),不做跨表拼接。
+交易日缺失、旧缓存复权不明和原始价只返回诊断状态，日线估值不代表成交。
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+from datetime import datetime, timedelta
+import math
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 from data_store import connection
 
@@ -71,34 +67,46 @@ def _market_prices_on(conn, trade_date: str, codes: Sequence[str]) -> Dict[str, 
     }
 
 
-def _ohlcv_entry_and_latest(conn, first_dates: Mapping[str, str]) -> Dict[str, Dict[str, Any]]:
-    """本地 ohlcv 兜底:每只股票的「首次入选之后第一根日线」与「最新日线」。"""
+def _ohlcv_entry_and_latest(conn, first_dates: Mapping[str, str], calendar: Sequence[str],
+                            completed: str) -> Dict[str, Dict[str, Any]]:
+    """Require the exact next session and every session through the valuation date."""
+    from data_store.price_provenance import price_basis_status
+    from scripts.analyze_installed_opportunities import _valid_bar, entry_untradeable
     out: Dict[str, Dict[str, Any]] = {}
     for code, first_date in first_dates.items():
-        entry = conn.execute(
-            """
-            SELECT SUBSTR(ts, 1, 10) AS d, open FROM ohlcv
-            WHERE code = ? AND frequency = '1d' AND SUBSTR(ts, 1, 10) > ?
-            ORDER BY ts ASC LIMIT 1
-            """,
-            (code, str(first_date)),
-        ).fetchone()
-        if not entry:
+        expected = [day for day in calendar if first_date < day <= completed]
+        if not calendar or calendar[0] > first_date or not expected:
             continue
-        latest = conn.execute(
-            """
-            SELECT SUBSTR(ts, 1, 10) AS d, close FROM ohlcv
-            WHERE code = ? AND frequency = '1d'
-            ORDER BY ts DESC LIMIT 1
-            """,
-            (code,),
-        ).fetchone()
-        if not latest:
+        frame = pd.read_sql_query(
+            "SELECT substr(ts,1,10) AS day,open,high,low,close,volume,source,adjustment,batch_id,fetched_at "
+            "FROM ohlcv WHERE code=? AND frequency='1d' AND substr(ts,1,10)>=? AND substr(ts,1,10)<=? ORDER BY ts",
+            conn, params=(code, expected[0], expected[-1]))
+        if frame.empty or frame.day.tolist() != expected:
             continue
+        metadata = frame[['source', 'adjustment', 'batch_id', 'fetched_at']].drop_duplicates()
+        frame.attrs['price_provenance'] = metadata.iloc[0].to_dict() if len(metadata) == 1 else {'mixed': True}
+        if not price_basis_status(frame)['verified']:
+            continue
+        bars = frame.to_dict(orient='records')
+        if not all(_valid_bar(bar) for bar in bars):
+            continue
+        prior = conn.execute("SELECT close FROM ohlcv WHERE code=? AND frequency='1d' AND substr(ts,1,10)<? "
+                             "ORDER BY ts DESC LIMIT 1", (code, expected[0])).fetchone()
+        bars[0]['pre_close'] = prior[0] if prior else None
+        if entry_untradeable(bars):
+            continue
+        first, last = bars[0], bars[-1]
+        previous = bars[-2]['close'] if len(bars) > 1 else first.get('pre_close')
+        volume = last.get('volume')
+        locked = previous is not None and last['high'] == last['low'] and last['open'] < previous
+        blocked = locked or volume is None or not math.isfinite(float(volume)) or float(volume) <= 0
         out[code] = {
-            "entry_date": entry[0], "entry_open": entry[1],
-            "price_date": latest[0], "latest_close": latest[1],
+            "entry_date": expected[0], "entry_open": first['open'],
+            "price_date": expected[-1], "latest_close": last['close'],
             "price_source": "ohlcv",
+            "price_basis_status": 'verified_' + metadata.iloc[0]['adjustment'],
+            "execution_status": 'exit_unresolved' if blocked else 'daily_bar_fill_unverified',
+            "post_select_return_pct": _pct(first['open'], last['close']),
         }
     return out
 
@@ -109,7 +117,7 @@ def _pct(entry_open, latest_close) -> Optional[float]:
         close = float(latest_close)
     except (TypeError, ValueError):
         return None
-    if entry <= 0:
+    if not math.isfinite(entry) or not math.isfinite(close) or entry <= 0 or close <= 0:
         return None
     return round((close - entry) / entry * 100, 2)
 
@@ -129,8 +137,12 @@ def post_selection_returns(first_dates: Mapping[str, str]) -> Dict[str, Dict[str
         return {}
 
     conn = connection.get_conn()
+    from data_store.backtest_recommendation_repo import decision_calendar
+    calendar = sorted({_iso(day) for day in decision_calendar(conn)})
+    now = datetime.now(ZoneInfo('Asia/Shanghai'))
+    completed = (now.date() if now.hour >= 15 else now.date() - timedelta(days=1)).isoformat()
     out: Dict[str, Dict[str, Any]] = {}
-    market_dates = _market_stock_dates(conn)
+    market_dates = [day for day in _market_stock_dates(conn) if _iso(day) <= completed]
     if market_dates:
         latest_date = market_dates[-1]
         latest = _market_prices_on(conn, latest_date, list(clean))
@@ -140,9 +152,9 @@ def post_selection_returns(first_dates: Mapping[str, str]) -> Dict[str, Dict[str
         for code, first_date in clean.items():
             if code not in latest:
                 continue  # 现价缺失(退市/停牌/北交所未覆盖)→ 交给 ohlcv 兜底
-            compact_first = _compact(first_date)
-            entry_date = next((d for d in market_dates if d > compact_first), None)
-            if entry_date:
+            entry_iso = next((d for d in calendar if d > first_date), None)
+            entry_date = _compact(entry_iso) if entry_iso else None
+            if calendar and calendar[0] <= first_date and entry_date in market_dates:
                 by_entry_date.setdefault(entry_date, []).append(code)
         for entry_date, codes in by_entry_date.items():
             opens = _market_prices_on(conn, entry_date, codes)
@@ -155,14 +167,15 @@ def post_selection_returns(first_dates: Mapping[str, str]) -> Dict[str, Dict[str
                     "entry_open": px.get("open"),
                     "price_date": _iso(latest_date),
                     "latest_close": latest[code].get("close"),
-                    "post_select_return_pct": pct,
+                    "post_select_return_pct": None,
+                    "diagnostic_return_pct": pct,
                     "price_source": "market_daily",
+                    "price_basis_status": "raw_unadjusted",
+                    "execution_status": "unverified",
                 }
 
-    missing = {code: day for code, day in clean.items() if code not in out}
-    for code, px in _ohlcv_entry_and_latest(conn, missing).items():
-        pct = _pct(px.get("entry_open"), px.get("latest_close"))
-        if pct is None:
-            continue
-        out[code] = {**px, "post_select_return_pct": pct}
+    out.update(_ohlcv_entry_and_latest(conn, clean, calendar, completed))
+    for code in clean:
+        out.setdefault(code, {'post_select_return_pct': None, 'price_basis_status': 'missing_or_unverified_path',
+                              'execution_status': 'unverified'})
     return out

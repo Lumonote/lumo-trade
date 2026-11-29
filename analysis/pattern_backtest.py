@@ -191,7 +191,7 @@ def backtest_patterns(
         try:
             _name, klines = fetch_klines(symbol, history_days)
             closes = parse_close_series(klines)
-            if len(closes) < window_days + max(horizons):
+            if len(closes) < window_days + min(horizons):
                 return candidate, [], None  # 数据太短：算 0 样本，但不算错误
             samples = scan_series(
                 closes,

@@ -1,0 +1,76 @@
+/* Scoped to the stock workspace; use the desktop's existing design tokens. */
+.stock-suite-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 14px 20px 10px;
+  background: var(--surface);
+}
+.stock-suite-groups button {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 8px 14px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.stock-suite-groups button:hover { background: var(--surface-tint); }
+.stock-suite-groups button[aria-pressed="true"] {
+  background: var(--nav-active);
+  color: var(--blue-dark);
+  font-weight: 600;
+}
+.stock-context-body .stock-suite-tabs { background: var(--surface); padding-top: 0; }
+.stock-context-body .suite-tab[hidden] { display: none; }
+.stock-context-body .suite-tab.active::after { background: var(--blue); }
+.stock-suite-groups button:focus-visible,
+.stock-context-body .suite-tab:focus-visible,
+.suite-briefing button:focus-visible,
+.suite-summary-details > summary:focus-visible,
+.suite-briefing-warnings > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+.suite-briefing {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+.suite-briefing-heading { display: flex; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.suite-briefing-heading h3 { margin: 0; font-size: 15px; color: var(--ink); }
+.suite-briefing-heading > span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.suite-briefing-layout { display: grid; grid-template-columns: minmax(210px, 0.8fr) minmax(0, 1.5fr); }
+.suite-briefing-conclusion { padding: 22px 20px; background: var(--surface-soft); }
+.suite-briefing-label { color: var(--muted); font-size: 12px; }
+.suite-briefing-conclusion h4 { margin: 10px 0; font-size: 21px; line-height: 1.4; color: var(--ink); }
+.suite-briefing-conclusion p { font-size: 13px; line-height: 1.7; color: var(--ink-2); }
+.suite-briefing-conclusion .lean-bull { color: var(--red); }
+.suite-briefing-conclusion .lean-bear { color: var(--green); }
+.suite-briefing-evidence { padding: 18px 20px; display: grid; gap: 18px; }
+.suite-briefing-evidence h4 { margin: 0 0 8px; color: var(--ink); font-size: 13px; }
+.suite-briefing-evidence ul { list-style: none; padding: 0; margin: 0; }
+.suite-briefing-evidence li + li { margin-top: 6px; }
+.suite-briefing-evidence li button,
+.suite-briefing-link { padding: 0; border: 0; background: transparent; text-align: left; font: inherit; font-size: 13px; line-height: 1.7; color: var(--ink-2); cursor: pointer; overflow-wrap: anywhere; }
+.suite-briefing-evidence li button:hover { color: var(--blue-dark); text-decoration: underline; }
+.suite-briefing-link { color: var(--blue-dark); margin-top: 8px; }
+.suite-briefing-link:hover { text-decoration: underline; }
+.suite-briefing-note { font-size: 12px; color: var(--muted); margin: 4px 0; line-height: 1.7; }
+.suite-briefing-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 10px 20px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.7; color: var(--muted); }
+.suite-briefing-warnings { padding: 10px 20px; border-top: 1px solid var(--line); font-size: 12px; color: var(--amber); overflow-wrap: anywhere; }
+.suite-briefing-warnings summary { cursor: pointer; }
+.suite-summary-details { margin-bottom: 12px; }
+.suite-summary-details > summary { padding: 10px 4px; font-size: 13px; font-weight: 500; color: var(--blue-dark); cursor: pointer; }
+@media (max-width: 720px) {
+  .stock-suite-groups { padding: 12px 12px 8px; gap: 4px; }
+  .stock-suite-groups button { padding: 7px 10px; }
+  .stock-context-body .stock-suite-tabs { padding-left: 12px; padding-right: 12px; }
+  .suite-briefing-layout { grid-template-columns: 1fr; }
+  .suite-briefing-conclusion { padding: 16px; }
+  .suite-briefing-evidence, .suite-briefing-heading { padding: 16px; }
+}

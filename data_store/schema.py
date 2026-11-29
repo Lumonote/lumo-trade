@@ -764,6 +764,23 @@ _MIGRATIONS: List[Tuple[int, str]] = [
           ON market_correlation_history(market_bias, trade_date);
         """,
     ),
+    (24, """
+        CREATE TABLE IF NOT EXISTS financial_statement_version (
+          code TEXT NOT NULL, statement_type TEXT NOT NULL, report_date TEXT NOT NULL,
+          available_date TEXT NOT NULL, source TEXT NOT NULL, content_hash TEXT NOT NULL,
+          observed_at TEXT NOT NULL, payload_json TEXT NOT NULL,
+          PRIMARY KEY(code, statement_type, report_date, available_date, source, content_hash)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS opportunity_input_snapshot (
+          run_id INTEGER NOT NULL REFERENCES opportunity_run(id) ON DELETE CASCADE,
+          code TEXT NOT NULL, captured_at TEXT NOT NULL, schema_version INTEGER NOT NULL,
+          content_hash TEXT NOT NULL, payload_json TEXT NOT NULL,
+          PRIMARY KEY(run_id, code)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS backtest_report (
+          report_date TEXT PRIMARY KEY, completed_at TEXT NOT NULL, row_count INTEGER NOT NULL
+        );
+    """),
 ]
 
 
@@ -837,6 +854,18 @@ def migrate(conn: sqlite3.Connection) -> int:
             _migrate_v11_opportunity_item_sector(conn)
         elif version == 19:
             _migrate_v19_quant_radar_direction(conn)
+        elif version == 24:
+            for column, ddl in (
+                ("source", "source TEXT"),
+                ("adjustment", "adjustment TEXT NOT NULL DEFAULT 'unknown'"),
+                ("batch_id", "batch_id TEXT"),
+                ("fetched_at", "fetched_at TEXT"),
+                ("amount_unit", "amount_unit TEXT"),
+                ("volume_unit", "volume_unit TEXT"),
+            ):
+                _add_column_if_missing(conn, "ohlcv", column, ddl)
+            _add_column_if_missing(conn, "financial_statement", "available_date", "available_date TEXT")
+            conn.executescript(sql)
         elif sql.strip():
             conn.executescript(sql)
         conn.execute(

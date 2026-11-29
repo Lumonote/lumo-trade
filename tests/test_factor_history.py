@@ -76,9 +76,9 @@ def test_enrich_frame_joins_both_factors(tmp_db):
     ])
     out = fh.enrich_frame(df)
     assert out.iloc[0]["main_net_rate"] == -7.2
-    assert out.iloc[0]["fut_net_chg_3d"] == -2500 * 4
+    assert out.iloc[0]["fut_net_chg_3d"] is None  # 单个已发布日与 live 一样不启用滚动因子
     assert pd.isna(out.iloc[1]["main_net_rate"])  # 缺数据 → NaN, 规则侧 _num() 视为缺失
-    assert out.iloc[1]["fut_net_chg_3d"] == -2500 * 4  # 市场因子全场同值
+    assert out.iloc[1]["fut_net_chg_3d"] is None  # 市场因子全场同值
 
 
 def test_live_extra_factors_fresh_data(tmp_db):
@@ -107,3 +107,35 @@ def test_live_extra_factors_stale_or_sparse_guard(tmp_db):
     out = fh.live_extra_factors("000001")
     assert out["main_net_rate"] is None      # 快照过期
     assert out["fut_net_chg_3d"] is None     # 单日样本不足
+
+
+def test_futures_rolling_history_is_independent_of_requested_dates(tmp_db):
+    for day, change in (("2026-07-01", -1000), ("2026-07-02", -2000), ("2026-07-03", -3000)):
+        _seed_futures(day, change)
+    alone = fh.load_futures_regime(["2026-07-05"])["2026-07-05"]
+    batch = fh.load_futures_regime(["2026-07-03", "2026-07-05"])["2026-07-05"]
+    assert alone == batch
+    assert alone["fut_net_chg_3d"] == -24000
+    assert fh.live_extra_factors("000001", as_of="2026-07-05")["fut_net_chg_3d"] == -24000
+
+
+def test_futures_window_does_not_bridge_missing_weeks_or_use_future_data(tmp_db):
+    _seed_futures("2026-06-01", -1000)
+    _seed_futures("2026-06-02", -2000)
+    _seed_futures("2026-07-03", -3000)
+    _seed_futures("2026-07-06", 9000)
+    out = fh.load_futures_regime(["2026-06-02", "2026-07-05", "2026-07-06"])
+    assert out["2026-07-05"]["fut_net_chg"] == -12000
+    assert out["2026-07-05"]["fut_net_chg_3d"] is None
+
+
+def test_live_cache_respects_stricter_staleness_limit(tmp_db):
+    _seed_moneyflow([
+        {"trade_date": "2026-07-02", "ts_code": "000001.SZ", "net_amount": 500.0, "net_amount_rate": 3.3},
+    ])
+    _seed_futures("2026-07-01", -1000)
+    _seed_futures("2026-07-02", -2000)
+    loose = fh.live_extra_factors("000001", as_of="2026-07-06", max_stale_days=4)
+    strict = fh.live_extra_factors("000001", as_of="2026-07-06", max_stale_days=3)
+    assert loose == {"main_net_rate": 3.3, "fut_net_chg_3d": -12000}
+    assert strict == {"main_net_rate": None, "fut_net_chg_3d": None}

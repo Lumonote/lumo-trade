@@ -25,7 +25,7 @@ ANNUAL_CYCLES = ANNUAL_TRADING_DAYS / HOLDING_TRADE_DAYS  # ≈50.4 次/年
 
 
 def _growth_factor(value) -> float | None:
-    """5 日收益(百分数)→ 增长因子 1+r;非数值/NaN/本金归零一律 None。"""
+    """5 日收益(百分数)→ 增长因子 1+r;无效值/低于 -100% 返回 None。"""
     if value is None:
         return None
     try:
@@ -35,7 +35,7 @@ def _growth_factor(value) -> float | None:
     if math.isnan(ret) or math.isinf(ret):
         return None
     factor = 1.0 + ret / 100.0
-    return factor if factor > 0 else None
+    return factor if factor >= 0 else None
 
 
 def annualize_chained(returns_pct: Iterable, weights: Sequence | None = None) -> float | None:
@@ -47,42 +47,48 @@ def annualize_chained(returns_pct: Iterable, weights: Sequence | None = None) ->
             省略则等权。权重 <=0 的条目跳过。
 
     Returns:
-        年化收益百分数(保留两位);无有效条目或期间本金归零时返回 None。
+        年化收益百分数(保留两位);无有效条目返回 None，期间本金归零返回 -100。
     """
     values = list(returns_pct)
     weight_list = list(weights) if weights is not None else [1.0] * len(values)
 
     log_sum = 0.0
     weight_sum = 0.0
+    wiped_out = False
     for index, value in enumerate(values):
-        factor = _growth_factor(value)
-        if factor is None:
-            # 收益缺失 → 跳过;本金归零 → 几何均值无定义,整体不出数
-            if value is not None and _is_wipeout(value):
-                return None
-            continue
         try:
             weight = float(weight_list[index]) if index < len(weight_list) else 1.0
         except (TypeError, ValueError):
-            weight = 1.0
-        if weight <= 0:
             continue
-        log_sum += weight * math.log(factor)
+        if not math.isfinite(weight) or weight <= 0:
+            continue
+        factor = _growth_factor(value)
+        if factor is None:
+            # 收益缺失 → 跳过;低于 -100% 不属于可几何链乘的收益。
+            if value is not None and _is_wipeout(value):
+                return None
+            continue
         weight_sum += weight
+        if factor == 0:
+            wiped_out = True
+        else:
+            log_sum += weight * math.log(factor)
 
     if weight_sum <= 0:
         return None
+    if wiped_out:
+        return -100.0
     per_cycle_growth = math.exp(log_sum / weight_sum)
     return round((per_cycle_growth ** ANNUAL_CYCLES - 1) * 100, 2)
 
 
 def _is_wipeout(value) -> bool:
-    """收益 <= -100%(本金归零/穿仓),几何链乘无定义。"""
+    """收益低于 -100%(穿仓)时不能使用本模块的几何链乘口径。"""
     try:
         ret = float(value)
     except (TypeError, ValueError):
         return False
-    return not math.isnan(ret) and ret <= -100.0
+    return math.isfinite(ret) and ret < -100.0
 
 
 def annualize_cycle_return(value) -> float | None:

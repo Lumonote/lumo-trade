@@ -102,7 +102,8 @@ def load_futures_regime(dates: Iterable, max_back_days: int = 3) -> Dict[str, Di
     """逐报告日期指多空因子 ``{iso日期: {fut_net_chg, fut_net_chg_3d, fut_net}}``。
 
     周末/节假日生成的报告底层行情是上一交易日 → 每个请求日期自动回看最多
-    ``max_back_days`` 个自然日取最近已发布数据;3日滚动按「已发布日序列」计算。
+    ``max_back_days`` 个自然日取最近已发布数据。滚动窗口独立回看至少 10 个
+    自然日,取最近 3 个已发布日;不足 2 日时累计值为 None,与实盘一致。
     """
     import datetime as dt
 
@@ -110,32 +111,33 @@ def load_futures_regime(dates: Iterable, max_back_days: int = 3) -> Dict[str, Di
     if not request:
         return {}
     probe = set()
+    windows = {}
     for day in request:
         try:
             base = dt.date.fromisoformat(day)
         except ValueError:
             continue
-        for back in range(max_back_days + 1):
-            probe.add((base - dt.timedelta(days=back)).isoformat())
+        window = [(base - dt.timedelta(days=back)).isoformat()
+                  for back in range(max(10, max_back_days + 1))]
+        windows[day] = window
+        probe.update(window)
     day_values: Dict[str, Dict] = {}
     for day in sorted(probe):
         regime = _day_regime(_yyyymmdd(day))
         if regime:
             day_values[day] = regime
-    known = sorted(day_values)
-    rolled: Dict[str, Dict] = {}
-    for idx, day in enumerate(known):
-        window = known[max(0, idx - 2):idx + 1]
-        rolled[day] = {
-            "fut_net_chg": day_values[day]["net_chg"],
-            "fut_net_chg_3d": sum(day_values[d]["net_chg"] for d in window),
-            "fut_net": day_values[day]["net"],
-        }
     out: Dict[str, Dict] = {}
     for day in request:
+        # 每个请求独立截取窗口,避免新增另一个报告日改变本日的历史样本。
+        known = sorted(d for d in windows.get(day, ()) if d in day_values)
         src = nearest_on_or_before(day, known, max_back_days)
         if src:
-            out[day] = rolled[src]
+            out[day] = {
+                "fut_net_chg": day_values[src]["net_chg"],
+                "fut_net_chg_3d": (sum(day_values[d]["net_chg"] for d in known[-3:])
+                                   if len(known) >= 2 else None),
+                "fut_net": day_values[src]["net"],
+            }
     return out
 
 
@@ -218,18 +220,13 @@ def live_extra_factors(stock_code, as_of: Optional[str] = None,
     stale_limit = (dt.date.fromisoformat(today) - dt.timedelta(days=max_stale_days)).isoformat()
 
     now = time.time()
-    if now - float(_live_cache["ts"]) > _LIVE_TTL_SECONDS or _live_cache.get("as_of") != today:
+    if (now - float(_live_cache["ts"]) > _LIVE_TTL_SECONDS
+            or _live_cache.get("as_of") != today
+            or _live_cache.get("max_stale_days") != max_stale_days):
         fut_3d = None
         try:
-            base = dt.date.fromisoformat(today)
-            probe = [(base - dt.timedelta(days=back)).isoformat() for back in range(10)]
-            known = []
-            for day in sorted(probe):
-                regime = _day_regime(_yyyymmdd(day))
-                if regime:
-                    known.append((day, regime["net_chg"]))
-            if known and known[-1][0] >= stale_limit and len(known) >= 2:
-                fut_3d = sum(chg for _, chg in known[-3:])
+            regime = load_futures_regime([today], max_back_days=max_stale_days).get(today, {})
+            fut_3d = regime.get("fut_net_chg_3d")
         except Exception:
             fut_3d = None
         mf_date = None
@@ -242,7 +239,8 @@ def live_extra_factors(stock_code, as_of: Optional[str] = None,
                 mf_date = str(row[0])
         except Exception:
             mf_date = None
-        _live_cache.update(ts=now, as_of=today, fut_3d=fut_3d, mf_date=mf_date)
+        _live_cache.update(ts=now, as_of=today, max_stale_days=max_stale_days,
+                           fut_3d=fut_3d, mf_date=mf_date)
 
     out["fut_net_chg_3d"] = _live_cache["fut_3d"]
     mf_date = _live_cache["mf_date"]

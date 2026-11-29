@@ -65,6 +65,21 @@ except ImportError as e:
 TECHNICAL_ANALYZER_AVAILABLE = False
 
 
+def _clip_to_end(data, end_date):
+    """Enforce the caller's cutoff even when a provider ignores its date argument."""
+    if data is None or data.empty or not end_date:
+        return data
+    column = next((key for key in ('timestamp', 'timestamps') if key in data.columns), None)
+    if column is None:
+        return data.iloc[:0].copy()
+    times = pd.to_datetime(data[column], errors='coerce')
+    end = pd.to_datetime(end_date)
+    # Date-only requests include all intraday bars of that date.
+    date_only = len(str(end_date).strip()) in (8, 10)
+    mask = times < end.normalize() + pd.Timedelta(days=1) if date_only else times <= end
+    return data.loc[mask & times.notna()].copy()
+
+
 class TushareDataFetcher:
     """Tushare数据获取器"""
 
@@ -163,7 +178,9 @@ class TushareDataFetcher:
             ts_freq = freq
             if freq == '5min': ts_freq = '5min'
             elif freq == '1min': ts_freq = '1min'
-            elif freq == 'daily': ts_freq = 'D'
+            elif freq in ('daily', 'day', '1d', 'D'): ts_freq = 'D'
+            # pro_bar only supports adjustment on daily bars; minute bars stay raw.
+            actual_adj = adj if ts_freq == 'D' else None
 
             print(f"📡 Tushare正在获取 {ts_code} ({freq}) 数据...")
 
@@ -175,21 +192,12 @@ class TushareDataFetcher:
                     start_date=start_dt,
                     end_date=end_dt,
                     freq=ts_freq,
-                    adj=adj,
+                    adj=actual_adj,
                     asset='E'
                 )
             except UnboundLocalError:
-                # 特别处理Tushare内部可能的UnboundLocalError
-                print(f"⚠️  Tushare pro_bar 内部错误 (UnboundLocalError)，尝试不复权获取...")
-                df = ts.pro_bar(
-                    ts_code=ts_code,
-                    api=self.pro,
-                    start_date=start_dt,
-                    end_date=end_dt,
-                    freq=ts_freq,
-                    adj=None,
-                    asset='E'
-                )
+                # A failed adjusted request cannot silently become raw prices.
+                return None
 
             if df is None or df.empty:
                 print(f"⚠️  Tushare返回空数据: {ts_code}")
@@ -205,6 +213,10 @@ class TushareDataFetcher:
                 'vol': 'volume'
             }
             df = df.rename(columns=rename_map)
+            if ts_freq == 'D':
+                df['volume'] = pd.to_numeric(df['volume'], errors='coerce') * 100.0
+                if 'amount' in df:
+                    df['amount'] = pd.to_numeric(df['amount'], errors='coerce') * 1000.0
             
             # 确保timestamp格式
             if 'timestamp' in df.columns:
@@ -214,8 +226,10 @@ class TushareDataFetcher:
             
             # 按时间正序排列
             df = df.sort_values('timestamp').reset_index(drop=True)
-            
-            return df
+            from data_store.price_provenance import stamp_prices
+            return stamp_prices(_clip_to_end(df, end_date), 'tushare', actual_adj or 'raw',
+                                amount_unit='元' if ts_freq == 'D' else 'unknown',
+                                volume_unit='股' if ts_freq == 'D' else 'unknown')
             
         except Exception as e:
             error_msg = str(e)
@@ -335,10 +349,12 @@ class BaostockFetcher:
 
             # 频率映射
             period_map = {'1min': '1', '5min': '5', '15min': '15', '30min': '30', '60min': '60'}
-            period = period_map.get(freq, '5')
+            period = 'd' if freq in ('daily', 'day', '1d', 'D') else period_map.get(freq, '5')
+            if period == 'd':
+                fields = "date,open,high,low,close,volume,amount"
 
             # 复权映射
-            adj_map = {'qfq': '1', 'hfq': '2', '': '3'}
+            adj_map = {'qfq': '2', 'hfq': '1', '': '3'}
             adj_flag = adj_map.get(adj, '3')
 
             print(f"📡 Baostock正在获取 {bs_code} ({freq})...")
@@ -401,7 +417,8 @@ class BaostockFetcher:
             df = df.sort_values('timestamp').reset_index(drop=True)
 
             print(f"✅ Baostock获取成功: {len(df)} 条")
-            return df
+            from data_store.price_provenance import stamp_prices
+            return stamp_prices(_clip_to_end(df, end_date), 'baostock', adj or 'raw')
 
         except Exception as e:
             print(f"❌ Baostock获取失败: {e}")
@@ -584,7 +601,11 @@ class MultiSourceDataFetcher:
                     continue
 
                 # 检查数据是否成功获取且不为空
+                data = _clip_to_end(data, end_date)
                 if data is not None and not data.empty:
+                    if not data.attrs.get('price_provenance'):
+                        from data_store.price_provenance import stamp_prices
+                        data = stamp_prices(data, current_source, 'unknown', amount_unit='unknown', volume_unit='unknown')
                     print(f"✅ 数据源 {current_source} 成功获取 {len(data)} 条数据")
                     break
                 else:
@@ -615,12 +636,13 @@ class MultiSourceDataFetcher:
             except Exception as e:
                 print(f"⚠️  技术分析失败: {e}")
 
-        return data
+        return _clip_to_end(data, end_date)
 
     async def _auto_extend_data(self, data: pd.DataFrame, symbol: str, start_date: str,
                                 end_date: str, freq: str, source: str, adj: str,
                                 min_days: int = 365) -> pd.DataFrame:
         """自动扩展数据以达到最小天数要求"""
+        data = _clip_to_end(data, end_date)
         if data is None or data.empty:
             return data
 
@@ -661,17 +683,15 @@ class MultiSourceDataFetcher:
 
                 # 获取扩展数据
                 extended_data = await self._fetch_data_period(
-                    symbol, new_start, start_date, freq, source, adj
+                    symbol, new_start, data_end.strftime('%Y-%m-%d'), freq, source, adj
                 )
+                extended_data = _clip_to_end(extended_data, end_date or data_end.strftime('%Y-%m-%d'))
 
                 if extended_data is not None and not extended_data.empty:
-                    # 合并数据
-                    extended_data['timestamp'] = pd.to_datetime(extended_data['timestamp'])
-                    combined_data = pd.concat([extended_data, data], ignore_index=True)
-                    combined_data = combined_data.sort_values('timestamp').reset_index(drop=True)
-                    combined_data = combined_data.drop_duplicates(subset=['timestamp']).reset_index(drop=True)
-                    print(f"✅ 成功扩展 {len(extended_data)} 条历史数据")
-                    return combined_data
+                    # Replace with one complete response; concatenating qfq vintages changes the basis.
+                    times = pd.to_datetime(extended_data['timestamp'])
+                    if times.min() <= data_start and times.max() >= data_end and len(extended_data) >= len(data):
+                        return extended_data
             else:
                 # 向后扩展
                 if end_date:
@@ -679,22 +699,19 @@ class MultiSourceDataFetcher:
                 else:
                     end_dt = datetime.now()
 
-                new_end = (end_dt + timedelta(days=extend_days)).strftime('%Y-%m-%d')
-                print(f"📅 向后扩展到: {new_end}")
+                # Extending beyond the requested end introduces future bars into an as-of query.
+                new_start = (data_start - timedelta(days=extend_days)).strftime('%Y-%m-%d')
 
                 # 获取扩展数据
                 extended_data = await self._fetch_data_period(
-                    symbol, end_date or data_end.strftime('%Y-%m-%d'), new_end, freq, source, adj
+                    symbol, new_start, data_end.strftime('%Y-%m-%d'), freq, source, adj
                 )
+                extended_data = _clip_to_end(extended_data, end_date or data_end.strftime('%Y-%m-%d'))
 
                 if extended_data is not None and not extended_data.empty:
-                    # 合并数据
-                    extended_data['timestamp'] = pd.to_datetime(extended_data['timestamp'])
-                    combined_data = pd.concat([data, extended_data], ignore_index=True)
-                    combined_data = combined_data.sort_values('timestamp').reset_index(drop=True)
-                    combined_data = combined_data.drop_duplicates(subset=['timestamp']).reset_index(drop=True)
-                    print(f"✅ 成功扩展 {len(extended_data)} 条后续数据")
-                    return combined_data
+                    times = pd.to_datetime(extended_data['timestamp'])
+                    if times.min() <= data_start and times.max() >= data_end and len(extended_data) >= len(data):
+                        return extended_data
 
         except Exception as e:
             print(f"⚠️  自动扩展失败: {e}")
@@ -726,6 +743,8 @@ class MultiSourceDataFetcher:
 
                 if current_source == 'tushare' and self.tushare_fetcher:
                     data = self.tushare_fetcher.fetch_stock_data(symbol, start_date, end_date, freq, adj)
+                elif current_source == 'baostock' and self.baostock_fetcher:
+                    data = self.baostock_fetcher.fetch_stock_data(symbol, start_date, end_date, freq, adj)
                 elif current_source in ['eastmoney', 'tonghuashun', 'xueqiu'] and self.crawler_manager:
                     data = await self._fetch_from_crawler(symbol, start_date, end_date, freq, current_source)
                 else:
@@ -733,7 +752,11 @@ class MultiSourceDataFetcher:
                     continue
 
                 # 检查数据是否成功获取且不为空
+                data = _clip_to_end(data, end_date)
                 if data is not None and not data.empty:
+                    if not data.attrs.get('price_provenance'):
+                        from data_store.price_provenance import stamp_prices
+                        data = stamp_prices(data, current_source, 'unknown', amount_unit='unknown', volume_unit='unknown')
                     print(f"✅ 扩展数据源 {current_source} 成功获取 {len(data)} 条数据")
                     return data
                 else:
@@ -804,7 +827,7 @@ class MultiSourceDataFetcher:
             # 数据格式转换
             df = self._convert_crawler_data_format(df, freq)
 
-            return df
+            return _clip_to_end(df, end_date)
 
         except Exception as e:
             print(f"❌ 爬虫数据获取失败: {e}")

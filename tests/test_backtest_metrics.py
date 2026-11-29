@@ -25,10 +25,10 @@ def test_single_cycle_return_compounds_50_4_times():
     assert annualize_cycle_return(1.0) == pytest.approx(((1.01 ** ANNUAL_CYCLES) - 1) * 100, abs=1e-2)
 
 
-def test_single_cycle_none_and_total_loss_return_none():
+def test_single_cycle_missing_returns_none_and_total_loss_returns_minus_100():
     assert annualize_cycle_return(None) is None
     assert annualize_cycle_return(float("nan")) is None
-    assert annualize_cycle_return(-100.0) is None
+    assert annualize_cycle_return(-100.0) == -100.0
     assert annualize_cycle_return("bad") is None
 
 
@@ -68,7 +68,17 @@ def test_chained_ignores_zero_weight_days():
     assert annualize_chained([5.0, -8.0], [3, 0]) == pytest.approx(annualize_chained([5.0]))
 
 
-def test_chained_empty_and_wipeout_return_none():
+def test_chained_empty_and_total_loss():
     assert annualize_chained([]) is None
     assert annualize_chained([None, None]) is None
-    assert annualize_chained([5.0, -100.0]) is None
+    assert annualize_chained([5.0, -100.0]) == -100.0
+    assert annualize_chained([5.0, -101.0]) is None
+
+
+def test_zero_weight_loss_does_not_erase_valid_period():
+    assert annualize_chained([5.0, -100.0], [1, 0]) == annualize_cycle_return(5.0)
+
+
+@pytest.mark.parametrize('weight', [float('nan'), float('inf'), 'bad'])
+def test_invalid_weight_does_not_poison_valid_period(weight):
+    assert annualize_chained([5.0, -8.0], [1, weight]) == annualize_cycle_return(5.0)
