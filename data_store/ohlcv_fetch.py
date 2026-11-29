@@ -33,6 +33,7 @@ from urllib.parse import urlencode
 import pandas as pd
 
 from data_store import ohlcv_repo
+from data_store.price_provenance import stamp_prices
 
 logger = logging.getLogger(__name__)
 
@@ -117,10 +118,10 @@ def _http_get_sina_json(params: dict) -> Optional[list]:
 
 
 def fetch_daily_sina(code: str, start: str, end: str) -> pd.DataFrame:
-    """Fetch qfq-ish daily bars via Sina (free, no token; 无需 TLS 指纹即可达).
+    """Fetch unadjusted daily bars via Sina (free, no token).
 
     Sina 返回的是不复权日K（最新在前）；`start`/`end` 用于截取窗口。
-    失败 / 无数据 → 空 DataFrame（不抛异常，供 fetch_daily 链兜底）。
+    失败 / 无数据 → 空 DataFrame。不进入前复权 fetch_daily/ensure_daily 链。
     """
     params = {
         "symbol": _sina_symbol(code),
@@ -168,7 +169,7 @@ def fetch_daily_sina(code: str, start: str, end: str) -> pd.DataFrame:
     df["timestamps"] = pd.to_datetime(df["timestamps"], errors="coerce")
     df = df.dropna(subset=["timestamps"]).sort_values("timestamps").reset_index(drop=True)
     df["timestamps"] = df["timestamps"].dt.strftime("%Y-%m-%d 00:00:00")
-    return df
+    return stamp_prices(df, "sina", "raw")
 
 
 def _http_get_json(params: dict) -> Optional[dict]:
@@ -225,7 +226,7 @@ def _parse_em_klines(payload: dict) -> pd.DataFrame:
                 "high": float(h),
                 "low": float(low),
                 "close": float(c),
-                "volume": float(vol),
+                "volume": float(vol) * 100.0,  # provider lots -> shares
                 "amount": float(amt),
             }
         )
@@ -247,7 +248,7 @@ def fetch_daily_eastmoney(code: str, start: str, end: str) -> pd.DataFrame:
     payload = _http_get_json(params)
     if not payload:
         return pd.DataFrame(columns=_CANON)
-    return _parse_em_klines(payload)
+    return stamp_prices(_parse_em_klines(payload), "eastmoney", "qfq")
 
 
 def _tushare_token() -> str:
@@ -278,8 +279,7 @@ def fetch_daily_tushare(code: str, start: str, end: str) -> pd.DataFrame:
     try:
         import tushare as ts  # type: ignore
 
-        ts.set_token(token)
-        pro = ts.pro_api()
+        pro = ts.pro_api(token)
         c = str(code).strip().zfill(6)
         ts_code = f"{c}.SH" if c[0] in "56789" else f"{c}.SZ"
         df = ts.pro_bar(ts_code=ts_code, api=pro, start_date=start, end_date=end,
@@ -291,26 +291,26 @@ def fetch_daily_tushare(code: str, start: str, end: str) -> pd.DataFrame:
         for col in ("open", "high", "low", "close", "volume", "amount"):
             if col not in df.columns:
                 df[col] = None
-        return df[_CANON].sort_values("timestamps").reset_index(drop=True)
+        df['volume'] = pd.to_numeric(df['volume'], errors='coerce') * 100.0
+        df['amount'] = pd.to_numeric(df['amount'], errors='coerce') * 1000.0
+        return stamp_prices(df[_CANON].sort_values("timestamps").reset_index(drop=True), "tushare", "qfq")
     except Exception as exc:  # noqa: BLE001
         logger.warning("tushare fallback failed for %s: %s", code, exc)
         return pd.DataFrame(columns=_CANON)
 
 
 def fetch_daily(code: str, start: str, end: str, throttle: float = 0.0) -> pd.DataFrame:
-    """Fetch qfq daily bars via Eastmoney (free), then Tushare, then Sina.
+    """Fetch qfq daily bars via Eastmoney (free), then Tushare.
 
     ``start``/``end`` are 'YYYYMMDD'. Returns a canonical OHLCV DataFrame
     (possibly empty), ascending by timestamp.
 
-    Sina 兜底：Eastmoney push2his 在部分网络/本机被断开、Tushare 又未配 Token 时，
-    新股/次新股也能通过新浪拉到全量日K（已验证 688825 等可达），避免「数据不足」。
+    两个复权源均失败时返回空数据。新浪原始价格不能作为复权回测或统一缓存的兜底，
+    否则除权会被算成投资亏损，或与已有复权缓存混用。
     """
     df = fetch_daily_eastmoney(code, start, end)
     if df.empty:
         df = fetch_daily_tushare(code, start, end)
-    if df.empty:
-        df = fetch_daily_sina(code, start, end)
     if throttle:
         time.sleep(throttle)
     if not df.empty:

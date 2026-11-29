@@ -9,18 +9,18 @@
 - 涨停按板块阈值(主板 9.8 / 创业·科创 19.8 / 北交所 29.8 / 主板 ST 4.8)以收盘涨幅判定;
 - 成交额 = |分档净额| ÷ |分档净占比|,取净占比绝对值最大的一档以压低舍入误差。
 
-规则(证据见 ``scripts/research_bottom_factors.py``,只读桌面库、可成交口径、不重叠持有期块检验):
+规则(验证入口见 ``scripts/research_bottom_factors.py``,只读桌面库、逐时点准备信号、按持有期分块统计):
 
 1. 底部门槛:60 日区间位置 ≤ POS_MAX、近 20 日无涨停、5 日/60 日均额 < ENERGY_MAX(没放量)。
-   底部放量与近期涨停在回测里都只抬高大跌概率,所以「还没动」是硬条件。
+   这些是策略筛选条件,其收益效果需在修复后的历史口径和独立样本中检验。
 2. 风险档:按全市场 60 日波动分位切成 稳健 / 均衡 / 进攻。波动是风险旋钮而不是收益来源 ——
    波动越大的底部股,大涨和大跌的比例一起升,且大跌升得更快;所以分档如实标注,不加分。
 3. 排序:逆势承接分 = 「下跌日主力净占比」与「主力净占比和涨跌幅的相关性(越低越好)」两项的档内分位均值,
-   取档内前 TOP_FRAC。主力在下跌日买、不追涨的股票,之后相对同档其它底部股有稳定超额;
-   这是全部候选因子里唯一在各时段、各持有期、控制规模/价位/波动后都同号的一类。
+   取档内前 TOP_FRAC。其研究假设是下跌日承接、少追涨的资金行为可能有选股价值,
+   不预设其在各时段都有超额,也不在缺少历史市值时声称已控制规模。
 
-被检验后放弃的:位置深度、距新低天数、超跌反弹、放量突破、连板/首板、路径效率、波动收缩、市场状态择时
-(要么只是行情风格的函数,要么只抬高尾部不改变方向)。规则只做筛选与排序,不改机会评分,不构成投资建议。
+研究框架还保留位置深度、距新低天数、超跌反弹、放量、涨停、路径效率、波动收缩、市场状态等候选因子,
+用于重新检验。规则只做筛选与排序,不改机会评分,不构成投资建议。
 """
 from __future__ import annotations
 
@@ -211,7 +211,8 @@ def repair_panel(panel: Optional[Panel], flow_fields: Tuple[str, ...] = ("amt", 
         traded[t] = np.isfinite(pct[t])
         has[t] = np.isfinite(pct[t]) & np.isfinite(close[t]) & (close[t] > 0)
         out["stale_days"].append(panel.dates[t])
-    cap = limit_thresholds(panel.codes, panel.names) + 0.5
+    base_limit, main_board = _board_limits(panel.codes)
+    latest_cap = limit_thresholds(panel.codes, panel.names) + 0.5
     last_close = np.full(n_count, np.nan)
     last_t = np.full(n_count, -1)
     for t in range(t_count):
@@ -220,7 +221,10 @@ def repair_panel(panel: Optional[Panel], flow_fields: Tuple[str, ...] = ("amt", 
         if gap.any():
             idx = np.nonzero(gap)[0]
             move = (pre[t, idx] / last_close[idx] - 1.0) * 100.0
-            ok = np.isfinite(move) & (np.abs(move) > 1e-6) & (np.abs(move) <= cap[idx] * (t - 1 - last_t[idx]))
+            # 缺行日没有名称；用缺口前最后已知的 ST 状态，不能借用未来的最新名称。
+            cap = (np.where(panel.st[last_t[idx], idx] & main_board[idx], 4.8, base_limit[idx]) + 0.5
+                   if panel.st is not None else latest_cap[idx])
+            ok = np.isfinite(move) & (np.abs(move) > 1e-6) & (np.abs(move) <= cap * (t - 1 - last_t[idx]))
             idx, move = idx[ok], move[ok]
             pct[t - 1, idx], close[t - 1, idx], traded[t - 1, idx] = move, pre[t, idx], True
             out["gap_fills"] += int(idx.size)
@@ -364,17 +368,23 @@ def compute_features(panel: Panel, t: Optional[int] = None) -> Optional[Dict[str
     f["energy"] = _div(amt5, _div(a0[-w:].sum(0), have[-w:].sum(0).astype(float)))          # 5日/60日均额
 
     # ---- 逆势资金:下跌日谁在接、资金是否追涨 ----
-    a, flow = a0[-w:], np.where(np.isfinite(net), net, 0.0)[-w:]
-    is_dn, is_up = v & (r < 0), v & (r > 0)
+    a, raw_flow = amt[-w:], net[-w:]
+    flow_valid = v & np.isfinite(a) & (a > 0) & np.isfinite(raw_flow)
+    a = np.where(flow_valid, a, 0.0)
+    flow = np.where(flow_valid, raw_flow, 0.0)
+    is_dn, is_up = flow_valid & (r < 0), flow_valid & (r > 0)
     enough = (is_dn.sum(0) >= MIN_SIDE_DAYS) & (is_up.sum(0) >= MIN_SIDE_DAYS)
     f["dip60"] = np.where(enough, _div((flow * is_dn).sum(0), (a * is_dn).sum(0)) * 100.0, np.nan)   # 下跌日主力净占比 %
-    rate = np.where(v & (a > 0), flow / np.where(a > 0, a, 1.0) * 100.0, 0.0)                     # 日度主力净占比
-    mean_x = _div(rate.sum(0), cnt)
-    cov = _div((rate * r).sum(0), cnt) - mean_x * mean_r
-    var_x = _div((rate * rate).sum(0), cnt) - mean_x * mean_x
-    var_y = _div((r * r).sum(0), cnt) - mean_r * mean_r
+    rate = flow / np.where(a > 0, a, 1.0) * 100.0              # 日度主力净占比
+    flow_cnt = flow_valid.sum(0).astype(float)
+    flow_r = np.where(flow_valid, r, 0.0)
+    mean_x = _div(rate.sum(0), flow_cnt)
+    mean_y = _div(flow_r.sum(0), flow_cnt)
+    cov = _div((rate * flow_r).sum(0), flow_cnt) - mean_x * mean_y
+    var_x = _div((rate * rate).sum(0), flow_cnt) - mean_x * mean_x
+    var_y = _div((flow_r * flow_r).sum(0), flow_cnt) - mean_y * mean_y
     corr = _div(cov, np.sqrt(np.clip(var_x * var_y, 0.0, None)))
-    f["frc60"] = np.where(cnt >= w * 0.9, corr, np.nan)          # 主力净占比与涨跌幅的相关:越低越不追涨
+    f["frc60"] = np.where(flow_cnt >= w * 0.9, corr, np.nan)     # 缺失资金不当作零流入;按成对有效样本计算
 
     # ---- 准入 ----
     f["valid_days"] = valid.sum(0)

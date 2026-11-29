@@ -22,10 +22,12 @@ import os
 import sys
 import json
 import logging
+import math
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional
+from zoneinfo import ZoneInfo
 
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
@@ -142,8 +144,9 @@ def compute_forward_returns(daily_df: "pd.DataFrame", report_date,
     """Forward returns for one recommendation, next-open-buy methodology.
 
     Buy at the OPEN of the first trading day strictly *after* ``report_date``;
-    sell at the CLOSE of the N-th trading day (1-indexed from the buy day).
-    Mirrors how a recommendation generated end-of-day is actually tradeable.
+    value at the CLOSE of the N-th trading day (1-indexed from the buy day).
+    The 1-day value is a mark-to-market return, not an executable A-share
+    same-day round trip (new purchases cannot be sold under T+1).
 
     Args:
         daily_df: OHLCV with a 'timestamps' column plus 'open'/'close'
@@ -168,7 +171,7 @@ def compute_forward_returns(daily_df: "pd.DataFrame", report_date,
         buy = float(fwd.loc[0, 'open'])
     except (TypeError, ValueError):
         return {}
-    if buy != buy or buy <= 0:  # NaN or non-positive
+    if not math.isfinite(buy) or buy <= 0:
         return {}
     out: Dict = {'buy_price': buy}
     for n in horizons:
@@ -177,9 +180,19 @@ def compute_forward_returns(daily_df: "pd.DataFrame", report_date,
                 sell = float(fwd.loc[n - 1, 'close'])
             except (TypeError, ValueError):
                 continue
-            if sell == sell and sell > 0:
+            if math.isfinite(sell) and sell > 0:
                 out[f'return_{n}d'] = (sell / buy - 1.0) * 100.0
     return out
+
+
+def _completed_daily_bars(series: "pd.DataFrame", now: datetime) -> "pd.DataFrame":
+    """Exclude unfinished Shanghai trading dates and future cached bars."""
+    if series is None or series.empty or 'timestamps' not in series.columns:
+        return pd.DataFrame()
+    dates = pd.to_datetime(series['timestamps'], errors='coerce').dt.normalize()
+    today = pd.Timestamp(now.date())
+    complete = dates <= today if (now.hour, now.minute) >= (15, 0) else dates < today
+    return series.loc[complete].copy()
 
 
 def save_recommendations(passed_stocks: List[Dict], report_date: str = None):
@@ -230,6 +243,7 @@ def save_recommendations(passed_stocks: List[Dict], report_date: str = None):
         records.append(record)
 
     if not records:
+        _btr_repo().replace_day(report_date, [])
         logger.info("没有推荐股票需要记录")
         return
 
@@ -264,8 +278,9 @@ def update_returns(days_back: int = 30, recompute_all: bool = False,
         if col not in df.columns:
             df[col] = np.nan
 
+    now = datetime.now(ZoneInfo('Asia/Shanghai'))
     report_dt = pd.to_datetime(df['report_date'], errors='coerce')
-    settled = report_dt <= (datetime.now() - timedelta(days=1))
+    settled = report_dt < pd.Timestamp(now.date())
     if recompute_all:
         mask = settled
     else:
@@ -275,7 +290,7 @@ def update_returns(days_back: int = 30, recompute_all: bool = False,
                       | df['return_5d'].isna() | df['return_10d'].isna())
         mask = settled & incomplete
         if days_back:
-            mask = mask & (report_dt >= (datetime.now() - timedelta(days=days_back)))
+            mask = mask & (report_dt >= pd.Timestamp((now - timedelta(days=days_back)).date()))
 
     target_idx = list(df.index[mask.fillna(False)])
     if not target_idx:
@@ -294,6 +309,7 @@ def update_returns(days_back: int = 30, recompute_all: bool = False,
 
     updated = 0
     no_data_codes = 0
+    return_updates = []
     for code, idxs in by_code.items():
         rds = report_dt.loc[idxs].dropna()
         if rds.empty:
@@ -308,24 +324,24 @@ def update_returns(days_back: int = 30, recompute_all: bool = False,
         if series is None or series.empty:
             no_data_codes += 1
             continue
+        series = _completed_daily_bars(series, now)
         for idx in idxs:
             rd = report_dt.loc[idx]
             if pd.isna(rd):
                 continue
             res = compute_forward_returns(series, rd.strftime('%Y-%m-%d'))
-            if not res:
-                continue
-            df.at[idx, 'buy_price'] = round(res['buy_price'], 4)
-            wrote = False
+            # A freshly fetched series defines every horizon together. Keeping
+            # old horizons while changing the buy price mixes different bases.
+            record = {'report_date': df.at[idx, 'report_date'], 'code': code,
+                      'buy_price': round(res['buy_price'], 4) if res else None}
             for n in (1, 3, 5, 10):
                 key = f'return_{n}d'
-                if key in res:
-                    df.at[idx, key] = round(res[key], 4)
-                    wrote = True
-            if wrote:
+                record[key] = round(res[key], 4) if key in res else None
+            return_updates.append(record)
+            if any(record[f'return_{n}d'] is not None for n in (1, 3, 5, 10)):
                 updated += 1
 
-    repo.save_df(df)
+    repo.update_return_rows(return_updates)
     logger.info(f"已更新 {updated}/{len(target_idx)} 条记录的收益"
                 f"（{len(by_code)} 只票，其中 {no_data_codes} 只无数据；源: Eastmoney/Tushare）")
     return {'updated': updated, 'rows': len(df), 'targets': len(target_idx), 'reason': 'ok'}
@@ -344,7 +360,7 @@ def generate_backtest_report(days_back: int = None) -> str:
     """
     ensure_dirs()
 
-    df = _btr_repo().load_df()
+    df = _btr_repo().load_decisions_df()
     if df.empty:
         logger.warning("没有历史推荐记录")
         return ""
@@ -359,10 +375,18 @@ def generate_backtest_report(days_back: int = None) -> str:
 
     score_threshold = 80
 
-    # 只分析有收益数据的
+    # Each horizon has its own mature population. Do not require a 5-day
+    # observation before reporting already available 1/3-day observations.
+    periods = [('return_1d', '1日'), ('return_3d', '3日'),
+               ('return_5d', '5日'), ('return_10d', '10日')]
+    for period, _label in periods:
+        df[period] = pd.to_numeric(df[period], errors='coerce').replace([np.inf, -np.inf], np.nan)
+    score_series = pd.to_numeric(df.get('score'), errors='coerce')
+    core_all = df[score_series >= score_threshold].copy()
+    any_return = df[[period for period, _label in periods]].notna().any(axis=1)
+    core_any_return = core_all[[period for period, _label in periods]].notna().any(axis=1)
     df_with_returns = df[df['return_5d'].notna()].copy()
-    score_series = pd.to_numeric(df_with_returns.get('score'), errors='coerce')
-    df_core = df_with_returns[score_series >= score_threshold].copy()
+    df_core = core_all[core_all['return_5d'].notna()].copy()
 
     lines = []
     lines.append(f"# v7.0 自动回测报告")
@@ -370,24 +394,30 @@ def generate_backtest_report(days_back: int = None) -> str:
     lines.append(f"**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"**数据范围**: {df['report_date'].min()} ~ {df['report_date'].max()}")
     lines.append(f"**总推荐数**: {len(df)} 条")
-    lines.append(f"**已有收益数据**: {len(df_with_returns)} 条")
-    lines.append(f"**核心统计样本**: {len(df_core)} 条（评分 >= {score_threshold}）")
+    lines.append(f"**已有收益数据**: {int(any_return.sum())} 条（至少一个周期）")
+    strict_audit = ('return_audit_status' in df and df.return_audit_status.ne('legacy_unverified').any())
+    lines.append('**价格口径**: ' + ('已发布审计版，仅统计已验证复权口径的周期估值' if strict_audit else
+                                  '历史存档，复权来源尚未验证'))
+    lines.append('**结果含义**: 日线开盘到周期收盘的估值变化，不证明实际成交或已实现收益。'
+                 '缺失路径保留缺失；停牌、封板退出不视为已成交。下一入场日相同的报告只保留最后完整报告。')
+    lines.append(f"**核心统计样本**: {int(core_any_return.sum())} 条（评分 >= {score_threshold}，至少一个周期）")
+    lines.append('**各周期有效核心样本**: ' + '，'.join(
+        f'{label}={int(core_all[period].notna().sum())}条' for period, label in periods))
     lines.append(f"")
 
-    if len(df_with_returns) == 0:
+    if not any_return.any():
         lines.append("暂无收益数据（推荐后需等待交易日获取后续价格）")
-    elif len(df_core) == 0:
+    elif not core_any_return.any():
         lines.append(f"暂无评分 >= {score_threshold} 的有效收益样本")
     else:
         # 核心统计
         lines.append(f"## 一、核心指标（仅统计评分 >= {score_threshold}）")
         lines.append("")
-        lines.append("| 指标 | 实盘 | v5.5基线 | 差异 |")
+        lines.append("| 指标 | 周期估值 | v5.5存档基线（未验证） | 差异 |")
         lines.append("|------|------|----------|------|")
 
-        for period, label in [('return_1d', '1日'), ('return_3d', '3日'),
-                              ('return_5d', '5日'), ('return_10d', '10日')]:
-            valid = df_core[period].dropna()
+        for period, label in periods:
+            valid = core_all[period].dropna()
             if len(valid) > 0:
                 avg = valid.mean()
                 wr = (valid > 0).mean() * 100
@@ -414,8 +444,11 @@ def generate_backtest_report(days_back: int = None) -> str:
         # 牛股率
         df_with_returns['is_bull'] = (df_with_returns['return_5d'] > 10) | (df_with_returns['return_10d'].fillna(0) > 15)
         df_core['is_bull'] = (df_core['return_5d'] > 10) | (df_core['return_10d'].fillna(0) > 15)
-        bull_rate = df_core['is_bull'].mean() * 100
-        lines.append(f"| 牛股率 | {bull_rate:.1f}% | {BASELINE['bull_rate']:.1f}% | {bull_rate - BASELINE['bull_rate']:+.1f}% |")
+        # A 10-day outcome is not a failure while it is still unknown.
+        bull_complete = df_core[df_core['return_10d'].notna()]
+        if not bull_complete.empty:
+            bull_rate = bull_complete['is_bull'].mean() * 100
+            lines.append(f"| 牛股率 | {bull_rate:.1f}% | {BASELINE['bull_rate']:.1f}% | {bull_rate - BASELINE['bull_rate']:+.1f}% |")
 
         lines.append("")
 
@@ -521,7 +554,7 @@ def generate_backtest_report(days_back: int = None) -> str:
             print(f"  核心统计样本(>=80分): {len(valid_5d)}")
             print(f"  5日平均收益: {valid_5d.mean():+.2f}% (基线: {BASELINE['avg_5d']:+.2f}%)")
             print(f"  5日胜率: {(valid_5d > 0).mean()*100:.1f}% (基线: {BASELINE['wr_5d']:.1f}%)")
-            valid_10d = df_core['return_10d'].dropna()
+            valid_10d = core_all['return_10d'].dropna()
             if len(valid_10d) > 0:
                 print(f"  10日平均收益: {valid_10d.mean():+.2f}% (基线: {BASELINE['avg_10d']:+.2f}%)")
             print(f"{'='*50}")
@@ -532,16 +565,9 @@ def generate_backtest_report(days_back: int = None) -> str:
 def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
                             recent_days: int = 45, min_recent: int = 12,
                             max_staleness_days: int = 30, max_drift: float = 0.06) -> Dict:
-    """根据回填收益自动微调运行时评分配置（增强版）。
+    """从已验证收益生成候选；相关性探索不会覆盖或自动激活运行时配置。
 
-    相比旧版的三点强化：
-      1. **陈旧/不足数据熔断**：窗口内总样本不足、或近 ``recent_days`` 天的有效
-         收益样本太少 / 最新收益距今超过 ``max_staleness_days``，直接拒绝优化并
-         记 reason —— 避免在残缺旧数据上空跑出“近似 0 相关性”而误调。
-      2. **覆盖率 + 多因子相关性日志**：打印窗口样本、近端样本、最新样本距今、
-         各因子与 5 日收益的相关性，写入配置元数据，便于审计。
-      3. **相关性缩放的有界调整**：按 |corr| 缩放权重步长（上限 ``max_drift``），
-         比旧版固定 ±0.02 更有力，但仍有界并重新归一。
+    独立的时间外完整评分重放通过后，才可显式调用 activate_scoring_candidate。
     """
     ensure_dirs()
     result = {
@@ -551,7 +577,7 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
         'config_path': SCORING_RUNTIME_CONFIG,
     }
 
-    raw = _btr_repo().load_df()
+    raw = _btr_repo().load_decisions_df()
     if raw.empty:
         result['reason'] = 'no_recommendations'
         return result
@@ -580,6 +606,16 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
         logger.warning("跳过自动优化（数据陈旧/不足）: %s", result['reason'])
         return result
 
+    if 'return_5d_verified' not in df or not df['return_5d_verified'].eq(True).all():
+        result['reason'] = 'unverified_training_returns'
+        return result
+    label_dates = pd.to_datetime(df.get('return_5d_exit_date'), errors='coerce')
+    if (label_dates is None or label_dates.isna().any()
+            or (label_dates <= df_dt).any()
+            or (label_dates > pd.Timestamp.now()).any()):
+        result['reason'] = 'missing_or_immature_training_labels'
+        return result
+
     # ---- 2) 多因子相关性 + 覆盖率日志 ----
     corrs: Dict[str, float] = {}
     for col in ['score', 'quant_score', 'chase_risk', 'rsi', 'sell_signals',
@@ -587,16 +623,29 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
         if col in df.columns:
             pair = df[[col, 'return_5d']].apply(pd.to_numeric, errors='coerce').dropna()
             if len(pair) >= 12 and pair[col].std() > 0:
-                corrs[col] = float(pair[col].corr(pair['return_5d']))
+                correlation = float(pair[col].corr(pair['return_5d']))
+                if math.isfinite(correlation):
+                    corrs[col] = correlation
     result['factor_corr_5d'] = {k: round(v, 4) for k, v in corrs.items()}
     logger.info("优化器覆盖率: 窗口样本=%d 近%d天=%d 最新距今=%dd | 因子相关性=%s",
                 len(df), recent_days, recent_n, staleness, result['factor_corr_5d'])
 
     from analysis.opportunity_scorer import OpportunityScorer
 
-    base_weights = dict(OpportunityScorer.DIMENSION_WEIGHTS)
-    base_thresholds = dict(OpportunityScorer.RATING_THRESHOLDS)
-    base_exclusion = dict(OpportunityScorer.EXCLUSION_RULES)
+    from analysis.scoring_runtime import SCHEMA_VERSION, candidate_hash, scoring_code_hash, write_json_atomic
+    from analysis.scoring_rules import RULESET_VERSION
+    import uuid
+
+    # Match the actual live scorer, including an already validated configuration.
+    scorer = OpportunityScorer.__new__(OpportunityScorer)
+    scorer.RATING_THRESHOLDS = dict(OpportunityScorer.RATING_THRESHOLDS)
+    scorer.DIMENSION_WEIGHTS = dict(OpportunityScorer.DIMENSION_WEIGHTS)
+    scorer.EXCLUSION_RULES = dict(OpportunityScorer.EXCLUSION_RULES)
+    scorer._load_runtime_config()
+    baseline = scorer.scoring_parameters()
+    base_weights = dict(baseline['dynamic_weight_profiles']['base'])
+    base_thresholds = dict(baseline['rating_thresholds'])
+    base_exclusion = dict(baseline['exclusion_rules'])
 
     optimized_weights = dict(base_weights)
     optimized_thresholds = dict(base_thresholds)
@@ -612,10 +661,11 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
     # csv 因子 -> 它所对应的评分维度
     factor_dims = {
         'quant_score': 'quantitative',
-        'chase_risk': 'position_timing',
         'tech_score': 'technical',
         'sector_score': 'sector',
     }
+    # chase_risk is a risk subfactor, not the position_timing dimension score.
+    # Its raw correlation cannot determine that dimension's weight direction.
     for factor, dim in factor_dims.items():
         c = corrs.get(factor)
         if c is None or dim not in optimized_weights:
@@ -696,7 +746,15 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
                         'new': new_val,
                     })
 
-    collect_changes(base_weights, optimized_weights, 'dimension_weights')
+    optimized_profiles = {}
+    for mode, weights in baseline['dynamic_weight_profiles'].items():
+        # Transfer the bounded base proposal to each actual live template while
+        # retaining its relative specialization, then normalize explicitly.
+        proposed = {key: max(0.0, value + optimized_weights[key] - base_weights[key])
+                    for key, value in weights.items()}
+        total = sum(proposed.values())
+        optimized_profiles[mode] = {key: value / total for key, value in proposed.items()}
+        collect_changes(weights, optimized_profiles[mode], f'dynamic_weight_profiles.{mode}')
     collect_changes(base_thresholds, optimized_thresholds, 'rating_thresholds')
     collect_changes(base_exclusion, optimized_exclusion, 'exclusion_rules')
 
@@ -705,7 +763,15 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
         return result
 
     runtime_config = {
+        'schema_version': SCHEMA_VERSION,
+        'version': 'candidate-' + uuid.uuid4().hex,
+        'status': 'candidate',
+        'ruleset_version': RULESET_VERSION,
+        'scoring_code_hash': scoring_code_hash(),
         'generated_at': datetime.now().isoformat(),
+        'training_start': df_dt.min().date().isoformat(),
+        'training_end': df_dt.max().date().isoformat(),
+        'training_labels_end': label_dates.max().date().isoformat(),
         'window_days': days_back,
         'sample_count': len(df),
         'recent_samples': recent_n,
@@ -714,18 +780,45 @@ def optimize_scoring_config(days_back: int = 120, min_samples: int = 30,
         'score_corr_5d': round(score_corr, 6),
         'factor_corr_5d': result['factor_corr_5d'],
         'rating_thresholds': optimized_thresholds,
-        'dimension_weights': optimized_weights,
+        'dynamic_weight_profiles': optimized_profiles,
         'exclusion_rules': optimized_exclusion,
+        'baseline_parameters': baseline,
+        'baseline_config': scorer.runtime_config_metadata,
     }
+    runtime_config['candidate_hash'] = candidate_hash(runtime_config)
+    proposal_path = str(SCORING_RUNTIME_CONFIG) + '.candidate.json'
+    write_json_atomic(proposal_path, runtime_config)
 
-    os.makedirs(os.path.dirname(SCORING_RUNTIME_CONFIG), exist_ok=True)
-    with open(SCORING_RUNTIME_CONFIG, 'w', encoding='utf-8') as f:
-        json.dump(runtime_config, f, ensure_ascii=False, indent=2)
-
-    result['applied'] = True
+    result['staged'] = True
+    result['candidate_path'] = proposal_path
+    result['candidate_hash'] = runtime_config['candidate_hash']
+    result['reason'] = 'awaiting_independent_holdout_validation_and_explicit_activation'
     result['signals'] = signals
-    logger.info(f"自动优化完成，已更新配置: {SCORING_RUNTIME_CONFIG}")
+    logger.info('评分候选已保存（尚未生效）: %s', proposal_path)
     return result
+
+
+def activate_scoring_candidate(candidate_path: str, validation_path: str,
+                               config_path: Optional[str] = None) -> Dict:
+    """Explicit activation; failed validation leaves the existing file untouched."""
+    from analysis.scoring_runtime import (
+        validate_candidate, validate_holdout, write_json_atomic,
+    )
+    from analysis.opportunity_scorer import OpportunityScorer
+    with open(candidate_path, encoding='utf-8') as stream:
+        candidate = json.load(stream)
+    with open(validation_path, encoding='utf-8') as stream:
+        evidence = json.load(stream)
+    defaults = OpportunityScorer.__new__(OpportunityScorer).scoring_parameters()
+    validate_candidate(candidate, defaults)
+    validate_holdout(candidate, evidence)
+    candidate['validation'] = evidence
+    candidate['status'] = 'active'
+    candidate['activation'] = {'explicit': True, 'activated_at': datetime.now().isoformat()}
+    destination = config_path or SCORING_RUNTIME_CONFIG
+    write_json_atomic(destination, candidate)
+    return {'applied': True, 'config_path': destination, 'version': candidate['version'],
+            'candidate_hash': candidate['candidate_hash']}
 
 
 def run_baostock_smoke_test(days_ago: int = 20, cleanup: bool = True) -> Dict:
@@ -828,15 +921,37 @@ def main():
     parser.add_argument('--update-only', action='store_true', help='仅更新收益数据，不生成报告')
     parser.add_argument('--recompute-all', action='store_true',
                         help='重算全部已结算行的收益（次日开盘买入口径，覆盖旧值，自动备份）')
-    parser.add_argument('--optimize', action='store_true', help='执行自动参数优化并写入运行时配置')
+    parser.add_argument('--optimize', action='store_true', help='生成评分候选（验证并显式激活前不生效）')
     parser.add_argument('--optimize-days', type=int, default=120, help='自动优化使用的回溯天数')
     parser.add_argument('--min-samples', type=int, default=30, help='自动优化最少样本数')
     parser.add_argument('--smoke-test', action='store_true', help='使用baostock执行自动回测冒烟测试')
     parser.add_argument('--keep-smoke-data', action='store_true', help='冒烟测试后保留测试数据')
+    parser.add_argument('--validate-candidate', help='对指定候选执行完整评分时间外回放')
+    parser.add_argument('--holdout-cases', help='独立时间外完整候选池、输入快照和已验证收益JSON')
+    parser.add_argument('--top-k', type=int, default=3, help='候选验证每决策日选股数量')
+    parser.add_argument('--activate-candidate', help='显式激活通过验证的候选JSON')
+    parser.add_argument('--validation', help='与候选哈希绑定的独立验证JSON')
 
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+    if args.validate_candidate and args.activate_candidate:
+        parser.error('验证与激活需分别执行')
+    if args.validate_candidate:
+        if not args.holdout_cases:
+            parser.error('--validate-candidate 需要 --holdout-cases')
+        from analysis.scoring_validation import validate_scoring_candidate
+        checked = validate_scoring_candidate(args.validate_candidate, args.holdout_cases,
+                                             top_k=args.top_k, validation_path=args.validation)
+        logger.info('候选验证通过=%s，证据=%s（尚未激活）', checked['passed'], checked['validation_path'])
+        return
+    if args.activate_candidate:
+        if not args.validation:
+            parser.error('--activate-candidate 需要 --validation')
+        applied = activate_scoring_candidate(args.activate_candidate, args.validation)
+        logger.info('已显式激活评分配置: %s', applied)
+        return
 
     if args.smoke_test:
         smoke_result = run_baostock_smoke_test(cleanup=not args.keep_smoke_data)
@@ -857,8 +972,8 @@ def main():
             days_back=args.optimize_days,
             min_samples=args.min_samples
         )
-        if optimize_result.get('applied'):
-            logger.info(f"自动优化生效，变更项: {len(optimize_result.get('changes', []))}")
+        if optimize_result.get('staged'):
+            logger.info('候选已生成，等待独立验证和显式激活: %s', optimize_result['candidate_path'])
         else:
             logger.info(f"自动优化未生效: {optimize_result.get('reason', 'unknown')}")
 

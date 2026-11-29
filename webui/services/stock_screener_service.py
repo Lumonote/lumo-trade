@@ -322,8 +322,8 @@ def _default_opportunity() -> Dict[str, Any]:
         return {}
 
 
-# 牛股挖掘:逐日切片缓存(date → (行数, slice)) + 最近一次评估结果。历史日的行数只会在
-# 回补时变化,所以每次只重读「新出现 / 行数变了」的交易日;评估结果 5 分钟内直接复用。
+# 牛股挖掘:逐日切片缓存 + 最近一次评估结果。行数相同也可能修订内容；
+# 连接身份、本连接写次数或其它连接提交版本变化时重建，避免 TTL 内继续返回旧信号。
 _BULL_LOCK = threading.Lock()
 _BULL_SLICES: Dict[str, tuple] = {}
 _BULL_RESULT: Dict[str, Any] = {}
@@ -336,24 +336,33 @@ def _default_bull() -> Dict[str, Any]:
 
     with _BULL_LOCK:
         now = time.monotonic()
-        if _BULL_RESULT and now - _BULL_RESULT.get("ts", 0.0) <= _BULL_TTL_SECONDS:
-            return _BULL_RESULT["payload"]
         try:
             from data_store import moneyflow_repo
 
-            dates = moneyflow_repo.recent_dates(bf.LOOKBACK, snapshot_top_n=0)
-            counts = moneyflow_repo.date_counts(dates, snapshot_top_n=0)
-            for date in dates:
-                cached = _BULL_SLICES.get(date)
-                if cached is None or cached[0] != counts.get(date, 0):
-                    rows = moneyflow_repo.get_day_lean(date, snapshot_top_n=0)
-                    _BULL_SLICES[date] = (len(rows), bf.build_day_slice(rows))
-            for stale in [d for d in _BULL_SLICES if d not in dates]:
-                del _BULL_SLICES[stale]
-            payload = bf.evaluate(bf.assemble_panel([(d, _BULL_SLICES[d][1]) for d in dates]))
+            conn = moneyflow_repo.get_conn()
+            source = tuple(tuple(row) for row in conn.execute("PRAGMA database_list"))
+            revision = (conn, source, conn.total_changes, conn.execute("PRAGMA data_version").fetchone()[0])
+            same_source = _BULL_RESULT.get("revision") == revision
+            if same_source and now - _BULL_RESULT.get("ts", 0.0) <= _BULL_TTL_SECONDS:
+                return _BULL_RESULT["payload"]
+            if not same_source:
+                _BULL_SLICES.clear()
+            # 所有日期与切片来自同一读取快照；不提交或覆盖调用方可能已有的事务。
+            conn.execute("SAVEPOINT bull_read_snapshot")
+            try:
+                dates = moneyflow_repo.recent_dates(bf.LOOKBACK, snapshot_top_n=0)
+                for date in dates:
+                    if date not in _BULL_SLICES:
+                        rows = moneyflow_repo.get_day_lean(date, snapshot_top_n=0)
+                        _BULL_SLICES[date] = (len(rows), bf.build_day_slice(rows))
+                for stale in [d for d in _BULL_SLICES if d not in dates]:
+                    del _BULL_SLICES[stale]
+                payload = bf.evaluate(bf.assemble_panel([(d, _BULL_SLICES[d][1]) for d in dates]))
+            finally:
+                conn.execute("RELEASE SAVEPOINT bull_read_snapshot")
         except Exception as exc:  # noqa: BLE001 — 牛股维度失败不应拖垮整次选股
             return {"date": "", "days": 0, "stocks": {}, "reason": f"牛股挖掘数据读取失败: {exc}"}
-        _BULL_RESULT.update(ts=now, payload=payload)
+        _BULL_RESULT.update(ts=now, payload=payload, revision=revision)
         return payload
 
 

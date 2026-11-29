@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import logging
+import math
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -86,9 +88,24 @@ def _to_float(v):
         if v is None or v == "":
             return None
         f = float(v)
-        return f
+        return f if math.isfinite(f) else None
     except (TypeError, ValueError):
         return None
+
+
+def _date_value(value):
+    value = str(value or "").strip()[:10]
+    if len(value) == 8 and value.isdigit():
+        value = f"{value[:4]}-{value[4:6]}-{value[6:]}"
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _latest_notice(row, keys):
+    dates = [_date_value(row.get(key)) for key in keys]
+    return max((d for d in dates if d), default=None)
 
 
 def _normalize_em(df, field_map, limit=8) -> List[Dict[str, Any]]:
@@ -98,7 +115,7 @@ def _normalize_em(df, field_map, limit=8) -> List[Dict[str, Any]]:
         df = df.sort_values("REPORT_DATE", ascending=False)
     out = []
     for _, row in df.head(limit).iterrows():
-        rd = str(row.get("REPORT_DATE") or "")[:10]
+        rd = _date_value(row.get("REPORT_DATE"))
         if not rd:
             continue
         items = {}
@@ -111,6 +128,7 @@ def _normalize_em(df, field_map, limit=8) -> List[Dict[str, Any]]:
             continue
         out.append({
             "report_date": rd,
+            "available_date": _latest_notice(row, ("NOTICE_DATE", "UPDATE_DATE")),
             "period": row.get("REPORT_DATE_NAME") or "",
             "currency": row.get("CURRENCY") or "",
             "items": items,
@@ -141,10 +159,10 @@ def _normalize_ts(df, field_map, limit=8) -> List[Dict[str, Any]]:
     if df is None or getattr(df, "empty", True):
         return []
     if "end_date" in df.columns:
-        df = df.sort_values("end_date", ascending=False).drop_duplicates("end_date")
+        df = df.sort_values("end_date", ascending=False)
     out = []
     for _, row in df.head(limit).iterrows():
-        rd = str(row.get("end_date") or "")[:10]
+        rd = _date_value(row.get("end_date"))
         if not rd:
             continue
         items = {}
@@ -154,7 +172,8 @@ def _normalize_ts(df, field_map, limit=8) -> List[Dict[str, Any]]:
                 if val is not None:
                     items[label] = val
         if items:
-            out.append({"report_date": rd, "period": "", "currency": "CNY", "items": items})
+            out.append({"report_date": rd, "period": "", "currency": "CNY", "items": items,
+                        "available_date": _latest_notice(row, ("ann_date", "f_ann_date"))})
     return out
 
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -33,40 +34,68 @@ def save_statements(
     created_at = datetime.now().isoformat(timespec="seconds")
     conn = get_conn()
     payload = []
-    for row in rows or []:
+    for row in sorted(rows or [], key=lambda r: str(r.get("available_date") or "")):
         report_date = str(row.get("report_date") or "").strip()
         if not report_date:
             continue
+        available_date = row.get("available_date")
+        try:
+            available_date = datetime.fromisoformat(str(available_date)).date().isoformat()
+            if available_date < report_date:
+                available_date = None
+        except (TypeError, ValueError):
+            available_date = None
+        if available_date:
+            version = dict(row, report_date=report_date, available_date=available_date,
+                           source=source, code=code, statement_type=statement_type)
+            encoded = json.dumps(version, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            content_hash = hashlib.sha256(encoded.encode()).hexdigest()
+            existing = conn.execute(
+                "SELECT content_hash FROM financial_statement_version WHERE code=? AND statement_type=? "
+                "AND report_date=? AND available_date=?",
+                (code, statement_type, report_date, available_date),
+            ).fetchall()
+            # A changed payload without a new announcement cannot rewrite what was known earlier.
+            effective_date = max(available_date, created_at[:10]) if existing and all(
+                r[0] != content_hash for r in existing) else available_date
+            conn.execute(
+                "INSERT OR IGNORE INTO financial_statement_version VALUES(?,?,?,?,?,?,?,?)",
+                (code, statement_type, report_date, effective_date, source or "unknown",
+                 content_hash, created_at, encoded),
+            )
         payload.append((
             code, ts_code, statement_type, report_date,
             row.get("period"), source, row.get("currency"),
-            _json_or_none(row.get("items")), created_at,
+            _json_or_none(row.get("items")), created_at, available_date,
         ))
     if not payload:
         return 0
     conn.executemany(
         """
         INSERT INTO financial_statement(
-          code, ts_code, statement_type, report_date, period, source, currency, items_json, created_at)
-        VALUES(?,?,?,?,?,?,?,?,?)
+          code, ts_code, statement_type, report_date, period, source, currency, items_json, created_at, available_date)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(code, statement_type, report_date) DO UPDATE SET
           ts_code=excluded.ts_code,
           period=excluded.period,
           source=excluded.source,
           currency=excluded.currency,
           items_json=excluded.items_json,
-          created_at=excluded.created_at
+          created_at=excluded.created_at,
+          available_date=excluded.available_date
         """,
         payload,
     )
     return len(payload)
 
 
-def statements_for(code: str, statement_type: Optional[str] = None, limit: int = 8) -> List[Dict[str, Any]]:
+def statements_for(code: str, statement_type: Optional[str] = None, limit: int = 8, *, as_of: Optional[str] = None) -> List[Dict[str, Any]]:
     """取某股票报表(按报告期倒序)。statement_type 为空则取三表全部。"""
     code = str(code or "").strip()
     if not code:
         return []
+    if as_of is not None:
+        return _statements_as_of(code, statement_type, limit, as_of)
     where = "code = ?"
     params: list = [code]
     if statement_type:
@@ -87,6 +116,37 @@ def statements_for(code: str, statement_type: Optional[str] = None, limit: int =
         d = dict(row)
         d["items"] = _json_obj(d.pop("items_json", None))
         out.append(d)
+    return out
+
+
+def _statements_as_of(code, statement_type, limit, as_of):
+    """Use only versions actually observed and announced before the decision day.
+
+    A historical notice date does not prove that today's provider payload is the
+    original announcement version. Backfilled data is not silently backdated.
+    """
+    cutoff = datetime.fromisoformat(str(as_of)).date().isoformat()
+    params = [code, cutoff, cutoff]
+    where = "code=? AND available_date < ? AND substr(observed_at,1,10) < ?"
+    if statement_type:
+        where += " AND statement_type=?"
+        params.append(statement_type)
+    rows = get_conn().execute(
+        f"SELECT *, ROW_NUMBER() OVER (PARTITION BY statement_type, report_date "
+        f"ORDER BY available_date DESC, observed_at DESC, content_hash DESC) AS rn "
+        f"FROM financial_statement_version WHERE {where}", params,
+    ).fetchall()
+    selected = sorted((dict(r) for r in rows if r["rn"] == 1),
+                      key=lambda r: (r["statement_type"], r["report_date"]), reverse=True)
+    out, counts = [], {}
+    for row in selected:
+        stype = row["statement_type"]
+        if counts.get(stype, 0) >= limit:
+            continue
+        payload = json.loads(row["payload_json"])
+        payload.update(available_date=row["available_date"], observed_at=row["observed_at"])
+        out.append(payload)
+        counts[stype] = counts.get(stype, 0) + 1
     return out
 
 

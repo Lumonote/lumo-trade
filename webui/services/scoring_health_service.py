@@ -77,10 +77,10 @@ def _stats(frame: pd.DataFrame) -> dict:
 def _calendar_trade_days(anchor: pd.Timestamp) -> list[str]:
     """交易日历(YYYY-MM-DD 升序, <= anchor);拿不到或过陈旧(落后 anchor 20 天以上)返回 []。"""
     try:
-        from data.cache.data_cache import get_trade_calendar
+        from data_store.backtest_recommendation_repo import decision_calendar
 
         anchor_ymd = anchor.strftime("%Y%m%d")
-        days = sorted(str(d) for d in get_trade_calendar() if str(d) <= anchor_ymd)
+        days = sorted(str(d).replace('-', '') for d in decision_calendar() if str(d).replace('-', '') <= anchor_ymd)
         if days and days[-1] >= (anchor - pd.Timedelta(days=20)).strftime("%Y%m%d"):
             return [f"{d[:4]}-{d[4:6]}-{d[6:8]}" for d in days]
     except Exception:  # noqa: BLE001 — 无缓存上下文时回退样本日代理
@@ -155,8 +155,12 @@ class ScoringHealthService:
         try:
             from data_store import backtest_recommendation_repo as _btr
             from data_store import connection as _db_conn
-            db_df = _btr.load_df()
-            if len(db_df) > 0:
+            raw_df = _btr.load_df()
+            conn = _db_conn.get_conn()
+            has_reports = conn.execute("SELECT 1 FROM sqlite_master WHERE name='backtest_report'").fetchone()
+            completed = has_reports and conn.execute('SELECT 1 FROM backtest_report LIMIT 1').fetchone()
+            if len(raw_df) > 0 or completed:
+                db_df = _btr.load_decisions_df()
                 return db_df, {
                     "file": "backtest_recommendation",
                     "path": str(_db_conn.db_path()),
@@ -168,6 +172,9 @@ class ScoringHealthService:
         if path is None:
             return None, None
         df = pd.read_csv(path, encoding="utf-8-sig")
+        if 'report_date' in df.columns:
+            from data_store.backtest_recommendation_repo import select_decisions
+            df = select_decisions(df, report_dates=[])
         return df, {
             "file": path.name,
             "path": str(path),
@@ -183,12 +190,19 @@ class ScoringHealthService:
         if df is None:
             return {"available": False, "message": "暂无回测数据(SQLite backtest_recommendation 为空,且未找到 backtest_rebuilt_*.csv 或 backtest/recommendations.csv)"}
         required = {"report_date", "score", "return_5d"}
-        if df.empty or not required.issubset(df.columns):
+        if df.empty:
+            return {"available": False, "message": "暂无有效推荐样本（已完成报告可能为空仓）",
+                    "source": src['source'], "file": src['file'],
+                    "decision_coverage": dict(df.attrs.get('decision_coverage', {}))}
+        if not required.issubset(df.columns):
             return {"available": False, "message": "回测数据缺少必需列(report_date/score/return_5d)"}
 
         df = df.copy()
+        decision_coverage = dict(df.attrs.get('decision_coverage', {}))
         df["score"] = pd.to_numeric(df["score"], errors="coerce")
-        df["return_5d"] = pd.to_numeric(df["return_5d"], errors="coerce")
+        df["return_5d"] = pd.to_numeric(df["return_5d"], errors="coerce").replace(
+            [float('inf'), float('-inf')], float('nan'))
+        df['score'] = df.score.replace([float('inf'), float('-inf')], float('nan'))
         if "quant_score" in df.columns:
             df["quant_score"] = pd.to_numeric(df["quant_score"], errors="coerce")
         else:
@@ -338,6 +352,25 @@ class ScoringHealthService:
                 "window": "recent_month" if recent_month and start_date is None and end_date is None else ("custom" if filtered_by_range else "all"),
             },
             "total_rows": int(len(df)),
+            "decision_coverage": decision_coverage,
+            "outcome_coverage": {
+                "selected_rows": int(len(df)),
+                "available_marks": int(df.return_5d.notna().sum()),
+                "missing_marks": int(df.return_5d.isna().sum()),
+                "execution_verified_rows": 0,
+                "exit_unresolved_rows": int(df.get('execution_status_5d', pd.Series(dtype=str)).eq('exit_unresolved').sum()),
+                "entry_untradeable_rows": int(df.get('execution_status_5d', pd.Series(dtype=str)).eq('entry_untradeable').sum()),
+                "price_basis": ("published strict audit sidecar" if 'return_audit_status' in df and
+                                df.return_audit_status.ne('legacy_unverified').any() else
+                                "archived returns; adjustment provenance not established here"),
+            },
+            "methodology": {
+                "selection": "每个下一入场日最后完整报告整份替换，先选报告再检查收益",
+                "return_kind": "历史收盘估值变化，非已实现成交收益",
+                "mean_kind": "可观察样本的平均五日收益，非资金曲线收益",
+                "annualization_kind": "重叠五日窗口的年化估计，非CAGR",
+                "coverage_warning": "缺失、停牌、退市与无成交结果可能导致非随机覆盖；未验证的交易不视为成交",
+            },
             "baseline": {"full": _stats(df), "recent": _stats(recent)},
             "tiers": tiers,
             "report_window": report_window,
@@ -353,5 +386,8 @@ class ScoringHealthService:
             "warnings": {
                 # B 级近 20 日胜率 < 45% → 退化警示(前端显示徽章)
                 "b_tier_recent_degraded": bool(b_recent_wr is not None and b_recent_wr < B_RECENT_WINRATE_WARN),
+                "archived_returns_unverified": bool('return_audit_status' not in df or
+                                                    df.return_audit_status.eq('legacy_unverified').any()),
+                "incomplete_outcome_coverage": bool(df.return_5d.isna().any()),
             },
         }

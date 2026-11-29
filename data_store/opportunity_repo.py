@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from functools import wraps
 from typing import Any, Dict, List, Optional
 
 from analysis import outcome_markers
@@ -22,6 +23,23 @@ _RUN_FIELDS = (
 )
 
 
+def _atomic_run(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        conn = get_conn()
+        conn.execute("SAVEPOINT opportunity_run_write")
+        try:
+            value = fn(*args, **kwargs)
+        except BaseException:
+            conn.execute("ROLLBACK TO opportunity_run_write")
+            conn.execute("RELEASE opportunity_run_write")
+            raise
+        conn.execute("RELEASE opportunity_run_write")
+        return value
+    return wrapper
+
+
+@_atomic_run
 def save_run(meta: Dict[str, Any], items: List[Dict[str, Any]],
              hot_news: Optional[List[Dict[str, Any]]] = None) -> int:
     """落库一次挖掘 run。返回 run_id。
@@ -86,6 +104,13 @@ def save_run(meta: Dict[str, Any], items: List[Dict[str, Any]],
         rows,
     )
     _save_hot_news(conn, run_id, hot_news)
+    from data_store.scoring_snapshot_repo import save_for_run
+    seen = set()
+    for item in ordered:
+        code = str(item.get("code") or "").strip()
+        if code and code not in seen:
+            save_for_run(conn, run_id, code, item.get("input_snapshot"))
+            seen.add(code)
     return run_id
 
 
@@ -249,6 +274,7 @@ def build_items(filter_results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             # (同一口径也写进 signals.day_change), 避免上游漏透传时整列为空。
             "change_pct": _first_num(stock.get("change_pct"), pc.get("change_1d")),
             "scores": scores,
+            "input_snapshot": sr.get("input_snapshot"),
             "signals": {
                 "chase": _num(chase),
                 "rsi": _num(tech.get("RSI")),
@@ -491,6 +517,9 @@ def stock_pool(
         d["entry_open"] = px.get("entry_open")
         d["price_date"] = px.get("price_date")
         d["price_source"] = px.get("price_source")
+        d["price_basis_status"] = px.get("price_basis_status")
+        d["execution_status"] = px.get("execution_status")
+        d["diagnostic_return_pct"] = px.get("diagnostic_return_pct")
     return out
 
 

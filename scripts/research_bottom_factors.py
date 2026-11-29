@@ -2,9 +2,13 @@
 """底部挖掘因子研究框架 —— 「底部埋伏」策略的证据来源(只读桌面软件实库,不写任何数据)。
 
 数据面:``moneyflow_dc`` 全市场日频面板(收盘涨跌幅 / 成交额 / 主力·超大单·大单·中单·小单净额),
-逐日完整、无选股偏差。``ohlcv`` 表是「被分析过才缓存」的懒加载子集,带未来函数式的入选偏差,不用。
+覆盖范围以本地全市场桶为准。``ohlcv`` 是按需缓存子集,不用于构建研究股票池。
+原始面板及缓存不做历史修订。每个信号日仅使用截至该日已知的修复,不借用次日行;
+实盘一致性检查采用同一截止日口径。标签单独由原始涨跌幅链生成,不串接不同时点的修订价格。
+缓存同时校验算法版本、数据库身份和查询内容,同日补录/更正也会失效。
+本地表没有数据初次可得时间,不能证明其内容与历史当时完全一致;收盘成交也只是研究假设。
 
-口径(与实盘可成交一致,全部无未来函数):
+研究口径:
   信号   = t 日收盘后用 [.., t] 的数据计算;ST 状态取当日名称(不用最新名称回看)
   买入   = t+1 日收盘;t+1 日停牌或收盘封涨停(买不进)的样本剔除,基准同口径剔除
   收益   = t+1 收盘 → t+1+N 收盘;超额 = 个股收益 − 当日同 cohort 等权平均
@@ -17,12 +21,16 @@
   python scripts/research_bottom_factors.py --stage fm        # 多元回归:各因子对 超额/大涨/大跌 的独立贡献
   python scripts/research_bottom_factors.py --stage strategy  # 底部埋伏最终方案:三档×三持有期、逐块、市场状态、消融、出场
   python scripts/research_bottom_factors.py --stage parity    # 实盘代码路径(analysis/bull_stock_factors)逐日选股是否与研究一致
-面板会缓存到 --cache 目录(默认 /tmp/lumo_bottom_research),库内出现新交易日即自动失效。
+面板会缓存到 --cache 目录(默认 /tmp/lumo_bottom_research),内容修订即自动失效。
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+from dataclasses import replace
+import hashlib
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import time
@@ -40,6 +48,10 @@ from analysis import bull_stock_factors as bf  # noqa: E402  数据修复与最�
 # 桌面软件(com.lumo.trade)实库:验证以用户实际在用的数据为准
 DESKTOP_DB = os.path.expanduser("~/Library/Application Support/com.lumo.trade/data/lumo_data.sqlite")
 DEFAULT_CACHE = "/tmp/lumo_bottom_research"
+RAW_PANEL_CACHE_VERSION = 4
+_PANEL_FIELDS = ("pct", "close", "amt", "net", "elg", "lg", "md", "sm", "st")
+_STRATEGY_FEATURES = ("ret5", "ret20", "ret60", "pos60", "dd60", "lu20", "vol60", "amt5",
+                      "energy", "dip60", "frc60", "valid_days", "eligible")
 
 MIN_VALID_DAYS = 55     # 61 行窗口内有效交易日下限(剔次新 / 长期停牌)—— 与实盘口径一致
 MIN_AMOUNT_WAN = 3000   # 5日均成交额下限(万元)
@@ -54,7 +66,7 @@ SELECT ts_code, name, pct_change, close,
        net_amount, net_amount_rate, buy_elg_amount, buy_elg_amount_rate,
        buy_lg_amount, buy_lg_amount_rate, buy_md_amount, buy_md_amount_rate,
        buy_sm_amount, buy_sm_amount_rate
-FROM moneyflow_dc WHERE top_n=0 AND trade_date=?
+FROM moneyflow_dc WHERE top_n=0 AND trade_date=? ORDER BY ts_code
 """
 
 
@@ -75,33 +87,64 @@ class RPanel:
     sm: np.ndarray
     st: np.ndarray            # (T,N) bool 当日名称含 ST/退
     index: Dict[str, np.ndarray]   # 指数收盘 (T,),缺 → NaN
-    traded: Optional[np.ndarray] = None   # (T,N) bool 有效交易日(bf.repair_panel 产出)
-    mv: Optional[np.ndarray] = None       # (N,) 最近一期流通市值(万元),缺 → NaN;仅用于规模稳健性检验
+    traded: Optional[np.ndarray] = None   # (T,N) bool 原始有效交易日;修订仅在独立副本进行
+    mv: Optional[np.ndarray] = None       # (T,N) 当日 daily_basic 流通市值(万元),缺 → NaN
     mv_date: str = ""
     stale_days: Tuple[str, ...] = ()      # 被识别为盘中快照并修复的交易日
     gap_fills: int = 0                    # 补回的单股缺行数
 
 
 def _connect(db: str) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)
+    return sqlite3.connect(Path(db).expanduser().resolve().as_uri() + "?mode=ro", uri=True, timeout=60)
 
 
-def load_panel(db: str = DESKTOP_DB, cache_dir: Optional[str] = DEFAULT_CACHE, refresh: bool = False) -> RPanel:
-    """读库装配研究面板;带 npz 缓存(以库内最新交易日为缓存键,数据更新即失效)。"""
-    conn = _connect(db)
+def _source_fingerprint(conn: sqlite3.Connection, db: str, last_date: str) -> str:
+    """在同一只读事务中按实际查询内容校验，覆盖 WAL 内更正和同日补录。"""
+    digest = hashlib.sha256(f"raw-panel:{RAW_PANEL_CACHE_VERSION}:{Path(db).resolve()}".encode())
+    cutoff = last_date.replace("-", "")
+    queries = (
+        (_SQL.replace("WHERE top_n=0 AND trade_date=? ORDER BY ts_code",
+                      "WHERE top_n=0 AND replace(trade_date,'-','')<=? ORDER BY trade_date,ts_code")
+         .replace("SELECT ts_code,", "SELECT trade_date, ts_code,"), (cutoff,)),
+        ("SELECT ts_code,trade_date,close FROM market_daily WHERE ts_code IN (?,?,?,?) "
+         "AND replace(trade_date,'-','')<=? ORDER BY ts_code,trade_date", (*INDEX_CODES.values(), cutoff)),
+        ("SELECT ts_code,trade_date,circ_mv FROM daily_basic WHERE replace(trade_date,'-','')<=? "
+         "ORDER BY ts_code,trade_date", (cutoff,)),
+    )
+    for query, params in queries:
+        digest.update(query.encode())
+        cursor = conn.execute(query, params)
+        while rows := cursor.fetchmany(4096):
+            digest.update(repr(rows).encode())
+    return digest.hexdigest()
+
+
+def load_panel(db: str = DESKTOP_DB, cache_dir: Optional[str] = DEFAULT_CACHE, refresh: bool = False,
+               end_date: Optional[str] = None) -> RPanel:
+    """保存原始输入；缓存命中也必须校验本次一致性快照的内容摘要。"""
+    with closing(_connect(db)) as conn:
+        conn.execute("BEGIN")
+        return _load_panel_snapshot(conn, db, cache_dir, refresh, end_date)
+
+
+def _load_panel_snapshot(conn, db, cache_dir, refresh, end_date):
+    cutoff = str(end_date or "9999-12-31").replace("-", "")
     dates = [r[0] for r in conn.execute(
-        "SELECT DISTINCT trade_date FROM moneyflow_dc WHERE top_n=0 ORDER BY trade_date")]
+        "SELECT DISTINCT trade_date FROM moneyflow_dc WHERE top_n=0 "
+        "AND replace(trade_date,'-','')<=? ORDER BY trade_date", (cutoff,))]
     if not dates:
         raise SystemExit("moneyflow_dc 全市场桶(top_n=0)无数据")
-    cache = os.path.join(cache_dir, f"panel_v3_{dates[0]}_{dates[-1]}_{len(dates)}.npz") if cache_dir else None
+    fingerprint = _source_fingerprint(conn, db, dates[-1]) if cache_dir else ""
+    cache = os.path.join(cache_dir, f"panel_raw_v{RAW_PANEL_CACHE_VERSION}_{fingerprint}.npz") if cache_dir else None
     if cache and os.path.exists(cache) and not refresh:
-        z = np.load(cache, allow_pickle=False)
-        return RPanel(dates=[str(d) for d in z["dates"]], codes=[str(c) for c in z["codes"]],
-                      names=[str(n) for n in z["names"]],
-                      **{k: z[k] for k in ("pct", "close", "amt", "net", "elg", "lg", "md", "sm", "st",
-                                           "traded", "mv")},
-                      index={k: z[f"idx_{k}"] for k in INDEX_CODES}, mv_date=str(z["mv_date"]),
-                      stale_days=tuple(str(d) for d in z["stale_days"]), gap_fills=int(z["gap_fills"]))
+        try:
+            with np.load(cache, allow_pickle=False) as z:
+                if int(z["cache_version"]) == RAW_PANEL_CACHE_VERSION and str(z["source_fingerprint"]) == fingerprint:
+                    return RPanel(dates=z["dates"].tolist(), codes=z["codes"].tolist(), names=z["names"].tolist(),
+                                  **{k: z[k] for k in (*_PANEL_FIELDS, "traded", "mv")},
+                                  index={k: z[f"idx_{k}"] for k in INDEX_CODES})
+        except (OSError, ValueError, KeyError):
+            pass  # 缓存损坏或旧格式，重建原始面板。
     index: Dict[str, int] = {}
     names: List[str] = []
     days: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
@@ -159,26 +202,18 @@ def load_panel(db: str = DESKTOP_DB, cache_dir: Optional[str] = DEFAULT_CACHE, r
                 series[k] = float(close)
         idx[key] = series
     panel = RPanel(dates=list(dates), codes=list(index), names=names, st=st, index=idx, **arr)
-    # 流通市值(只在「市场资金」页刷新过才有;取最近一期,仅用于规模稳健性检验)
-    panel.mv = np.full(n_count, np.nan)
-    row = conn.execute("SELECT key, payload FROM kv_cache WHERE namespace='market_capital' "
-                       "AND key LIKE 'raw:daily_basic:%' ORDER BY key DESC LIMIT 1").fetchone()
-    if row:
-        import json
-
-        panel.mv_date = str(row[0]).rsplit(":", 1)[-1]
-        for item in json.loads(row[1]):
-            pos = index.get(str(item.get("ts_code") or "").split(".")[0])
-            if pos is not None and item.get("circ_mv"):
-                panel.mv[pos] = float(item["circ_mv"])
-    info = bf.repair_panel(panel, flow_fields=("amt",) + _TIERS)      # 与实盘筛选同一个修复函数
-    panel.stale_days, panel.gap_fills = tuple(info["stale_days"]), int(info["gap_fills"])
+    # 只能使用相同交易日的规模，禁止最近一期市值倒推过去。
+    panel.mv = np.full((t_count, n_count), np.nan)
+    for code, date, value in conn.execute("SELECT ts_code,trade_date,circ_mv FROM daily_basic"):
+        row, col = iso.get(str(date).replace("-", "")), index.get(str(code).split(".")[0])
+        if row is not None and col is not None and value is not None:
+            panel.mv[row, col] = float(value)
+    panel.traded = np.isfinite(panel.pct) & np.isfinite(panel.amt)
     if cache:
         os.makedirs(cache_dir, exist_ok=True)
         np.savez_compressed(cache, dates=np.array(panel.dates), codes=np.array(panel.codes),
                             names=np.array(panel.names), st=st, traded=panel.traded, mv=panel.mv,
-                            mv_date=np.array(panel.mv_date), stale_days=np.array(panel.stale_days, dtype=str),
-                            gap_fills=np.array(panel.gap_fills),
+                            cache_version=np.array(RAW_PANEL_CACHE_VERSION), source_fingerprint=np.array(fingerprint),
                             **{k: getattr(panel, k) for k in arr}, **{f"idx_{k}": v for k, v in idx.items()})
     return panel
 
@@ -186,11 +221,19 @@ def load_panel(db: str = DESKTOP_DB, cache_dir: Optional[str] = DEFAULT_CACHE, r
 # ============================== 滚动算子(只用 ≤ t 的行) ==============================
 
 def _roll_sum(x: np.ndarray, w: int) -> np.ndarray:
-    c = np.cumsum(x, axis=0, dtype=np.float64)
+    finite = np.isfinite(x)
+    c = np.cumsum(np.where(finite, x, 0.0), axis=0, dtype=np.float64)
     out = np.full(x.shape, np.nan)
     if x.shape[0] >= w:
         out[w - 1] = c[w - 1]
         out[w:] = c[w:] - c[:-w]
+        if not finite.all():
+            # 缺数只影响包含它的窗口，不能让 cumsum 污染其后所有交易日。
+            missing = np.cumsum(~finite, axis=0)
+            bad = np.empty_like(missing)
+            bad[w - 1] = missing[w - 1]
+            bad[w:] = missing[w:] - missing[:-w]
+            out[w - 1:] = np.where(bad[w - 1:] == 0, out[w - 1:], np.nan)
     return out
 
 
@@ -263,15 +306,107 @@ def board_vector(codes: Sequence[str]) -> np.ndarray:
 
 # ============================== 因子 ==============================
 
+def _panel_prefix(panel, stop: int, columns=None, start: int = 0):
+    """独立的面板切片，避免修复、前缀复算或测试改变原始查询结果。"""
+    cols = np.arange(len(panel.codes)) if columns is None else np.asarray(columns)
+    updates = {"dates": panel.dates[start:stop], "codes": [panel.codes[c] for c in cols],
+               "names": [panel.names[c] for c in cols]}
+    for key in (*_PANEL_FIELDS, "traded", "mv"):
+        if hasattr(panel, key):
+            value = getattr(panel, key)
+            updates[key] = None if value is None else value[start:stop, cols].copy()
+    if hasattr(panel, "index"):
+        updates["index"] = {k: v[start:stop].copy() for k, v in panel.index.items()}
+    return replace(panel, **updates)
+
+
+def _raw_valid(panel) -> np.ndarray:
+    return np.isfinite(panel.pct) & np.isfinite(panel.amt)
+
+
+def _signal_panel(panel: RPanel) -> RPanel:
+    """与 build_day_slice 相同的舍入/价格有效性，原始记录仍用于缓存和收益标签。"""
+    signal = _panel_prefix(panel, len(panel.dates))
+    for field, digits in (("pct", 2), ("amt", 0), ("net", 1)):
+        values = getattr(signal, field)
+        finite = np.isfinite(values)
+        values[finite] = np.fromiter((round(float(v), digits) for v in values[finite]), dtype=float,
+                                    count=int(finite.sum()))
+        values[~finite] = np.nan
+    signal.close = np.where(np.isfinite(signal.close) & (signal.close > 0), signal.close, np.nan)
+    signal.traded = _raw_valid(signal)
+    return signal
+
+
+def _repaired_history(panel):
+    history = _panel_prefix(panel, len(panel.dates))
+    fields = ("amt",) + tuple(k for k in _TIERS if hasattr(panel, k))
+    bf.repair_panel(history, flow_fields=fields)
+    changed = np.zeros(panel.pct.shape, dtype=bool)
+    for key in (*_PANEL_FIELDS, "traded"):
+        if not hasattr(panel, key):
+            continue
+        raw, repaired = getattr(panel, key), getattr(history, key)
+        if key == "traded" and raw is None:
+            raw = _raw_valid(panel)
+        if raw is not None and repaired is not None:
+            changed |= ~((raw == repaired) | (np.isnan(raw) & np.isnan(repaired)))
+    return history, changed
+
+
+def _asof_snapshot(raw, history, t: int, columns=None, start: int = 0):
+    """修复仅修改次日前一行；截止 t 时撤回该行尚不可知的修订。"""
+    cols = np.arange(len(raw.codes)) if columns is None else np.asarray(columns)
+    snapshot = _panel_prefix(history, t + 1, cols, start)
+    for key in _PANEL_FIELDS:
+        if hasattr(raw, key) and getattr(raw, key) is not None:
+            getattr(snapshot, key)[-1] = getattr(raw, key)[t, cols]
+    if snapshot.traded is not None:
+        snapshot.traded[-1] = np.isfinite(raw.pct[t, cols]) & np.isfinite(raw.amt[t, cols])
+    return snapshot
+
+
+def raw_price_chain(panel: RPanel) -> np.ndarray:
+    """收益标签使用同一原始涨跌幅链，不拼接逐时点修订后的价格水平。"""
+    return np.cumprod(1.0 + np.where(np.isfinite(panel.pct), panel.pct, 0.0) / 100.0, axis=0)
+
+
 def build_features(panel: RPanel) -> Dict[str, np.ndarray]:
-    """全部候选因子的 (T,N) 矩阵;第 t 行只用到 ≤ t 的数据。另含 valid / eligible / limit_up 等布尔矩阵。"""
+    """候选因子截取历史前缀修复；默认策略共同因子严格按服务的最近 61 行修复。
+
+    repair_panel 只用下一行修订前一行。先向量化已修订历史，再仅重算发生
+    修订的末行/股票。共同因子另走生产有限窗口；两种路径都不读取截止日之后的数据。
+    """
+    panel = _signal_panel(panel)
+    history, changed = _repaired_history(panel)
+    result = _build_features_prepared(history)
+    for t in np.flatnonzero(changed.any(axis=1)):
+        cols = np.flatnonzero(changed[t])
+        row = _build_features_prepared(_asof_snapshot(panel, history, int(t), cols))
+        for key in result:
+            result[key][t, cols] = row[key][-1]
+    # 实际服务仅查询最近 LOOKBACK 行再修复；共同因子必须使用相同的输入边界。
+    for key in _STRATEGY_FEATURES:
+        if key != "eligible":
+            result[key] = result[key].astype(float)
+    for t in range(bf.LOOKBACK - 1, len(panel.dates)):
+        snapshot = _panel_prefix(panel, t + 1, start=t - bf.LOOKBACK + 1)
+        bf.repair_panel(snapshot, flow_fields=("amt", *_TIERS))
+        production = bf.compute_features(snapshot)
+        for key in _STRATEGY_FEATURES:
+            result[key][t] = production[key]
+    return result
+
+
+def _build_features_prepared(panel: RPanel) -> Dict[str, np.ndarray]:
+    """计算已按截止时点准备的面板；调用方负责禁止未来修订进入信号。"""
     pct, amt = panel.pct, panel.amt
     t_count, n_count = pct.shape
     # 有效交易日:有成交(停牌行是整行 0,无成交额);修复过的面板以 traded 为准
     valid = panel.traded if panel.traded is not None else np.isfinite(pct) & np.isfinite(amt)
     r0 = np.where(valid, pct, 0.0)
     price = np.cumprod(1.0 + r0 / 100.0, axis=0)           # 复权价格指数(涨跌幅链乘,不受除权影响)
-    f: Dict[str, np.ndarray] = {"valid": valid, "price": price}
+    f: Dict[str, np.ndarray] = {"valid": valid.copy(), "price": price}
 
     def trailing(k: int) -> np.ndarray:
         return (_div(price, _shift(price, k)) - 1.0) * 100.0
@@ -341,28 +476,29 @@ def build_features(panel: RPanel) -> Dict[str, np.ndarray]:
     dn_amt = _roll_sum(a0 * (r0 < 0), 20)
     f["udr20"] = _div(up_amt, dn_amt)                      # 上涨日成交额/下跌日成交额
     f["ln_price"] = np.log(np.where(panel.close > 0, panel.close, np.nan))
-    if panel.mv is not None and panel.mv_date in panel.dates:
-        # 流通市值的历史近似:最近一期市值 × 复权价格比(忽略期间股本变动)
-        anchor = price[panel.dates.index(panel.mv_date)]
-        f["ln_mv"] = np.log(np.where(panel.mv > 0, panel.mv, np.nan)[None, :] * _div(price, anchor[None, :]))
+    if panel.mv is not None:
+        f["ln_mv"] = np.log(np.where(panel.mv > 0, panel.mv, np.nan))
 
     # ---- 资金(主力 = 超大单 + 大单;小单 ≈ 散户) ----
-    flow = {k: np.where(np.isfinite(getattr(panel, k)), getattr(panel, k), 0.0) for k in _TIERS}
+    flow_valid = {k: valid & np.isfinite(amt) & (amt > 0) & np.isfinite(getattr(panel, k)) for k in _TIERS}
+    flow = {k: np.where(flow_valid[k], getattr(panel, k), 0.0) for k in _TIERS}
+    flow_amt = {k: np.where(flow_valid[k], amt, 0.0) for k in _TIERS}
     for k in ("net", "elg", "lg", "md", "sm"):
         for w in (5, 20, 60):
-            f[f"{k}_rate{w}"] = _div(_roll_sum(flow[k], w), _roll_sum(a0, w)) * 100.0
-    f["net_rate1"] = _div(panel.net, amt) * 100.0
-    f["net_rate10"] = _div(_roll_sum(flow["net"], 10), _roll_sum(a0, 10)) * 100.0
+            f[f"{k}_rate{w}"] = _div(_roll_sum(flow[k], w), _roll_sum(flow_amt[k], w)) * 100.0
+    f["net_rate1"] = np.where(flow_valid["net"], _div(panel.net, amt) * 100.0, np.nan)
+    f["net_rate10"] = _div(_roll_sum(flow["net"], 10), _roll_sum(flow_amt["net"], 10)) * 100.0
     for w in (5, 10, 20, 60):
         f[f"net_pos{w}"] = _roll_sum((flow["net"] > 0).astype(float), w)
     f["elg_pos20"] = _roll_sum((flow["elg"] > 0).astype(float), 20)
     f["sm_neg20"] = _roll_sum((flow["sm"] < 0).astype(float), 20)
     f["flow_accel"] = f["net_rate5"] - f["net_rate20"]
-    f["dip_buy20"] = _div(_roll_sum(flow["net"] * (r0 < 0), 20), dn_amt) * 100.0    # 下跌日的主力净占比(逆势吸筹)
-    f["up_net20"] = _div(_roll_sum(flow["net"] * (r0 > 0), 20), up_amt) * 100.0     # 上涨日的主力净占比
+    f["dip_buy20"] = _div(_roll_sum(flow["net"] * (r0 < 0), 20), _roll_sum(flow_amt["net"] * (r0 < 0), 20)) * 100.0
+    f["up_net20"] = _div(_roll_sum(flow["net"] * (r0 > 0), 20), _roll_sum(flow_amt["net"] * (r0 > 0), 20)) * 100.0
     # ---- 逆向资金族:下跌日谁在接、上涨日谁在追(同一想法的不同表达,择优用) ----
-    is_dn, is_up = valid & (r0 < 0), valid & (r0 > 0)
-    net_rate_day = np.where(valid & (a0 > 0), flow["net"] / np.where(a0 > 0, a0, 1.0) * 100.0, 0.0)
+    is_dn, is_up = flow_valid["net"] & (r0 < 0), flow_valid["net"] & (r0 > 0)
+    net_rate_day = flow["net"] / np.where(flow_amt["net"] > 0, flow_amt["net"], 1.0) * 100.0
+    paired_ret = np.where(flow_valid["net"], r0, 0.0)
     for w, min_dn in ((20, 4), (40, 8), (60, 12)):
         n_dn = _roll_sum(is_dn.astype(float), w)
         n_up = _roll_sum(is_up.astype(float), w)
@@ -373,16 +509,19 @@ def build_features(panel: RPanel) -> Dict[str, np.ndarray]:
         f[f"dip{w}"] = np.where(enough, dip, np.nan)                         # 下跌日主力净占比
         f[f"chase{w}"] = np.where(enough, chase, np.nan)                     # 上涨日主力净占比
         f[f"contra{w}"] = np.where(enough, dip - chase, np.nan)              # 逆向差:跌时买、涨时不追
-        f[f"absorb{w}"] = np.where(enough, -_div(_roll_sum(flow["sm"] * is_dn, w), dn_a) * 100.0, np.nan)  # 下跌日非散户净买
+        sm_dn, sm_up = flow_valid["sm"] & (r0 < 0), flow_valid["sm"] & (r0 > 0)
+        sm_enough = (_roll_sum(sm_dn.astype(float), w) >= min_dn) & (_roll_sum(sm_up.astype(float), w) >= min_dn)
+        f[f"absorb{w}"] = np.where(sm_enough, -_div(_roll_sum(flow["sm"] * sm_dn, w),
+                                                   _roll_sum(flow_amt["sm"] * sm_dn, w)) * 100.0, np.nan)
         f[f"dip_cnt{w}"] = np.where(enough, _div(_roll_sum((is_dn & (flow["net"] > 0)).astype(float), w), n_dn), np.nan)
         f[f"chase_cnt{w}"] = np.where(enough, _div(_roll_sum((is_up & (flow["net"] > 0)).astype(float), w), n_up), np.nan)
         f[f"contra_cnt{w}"] = f[f"dip_cnt{w}"] - f[f"chase_cnt{w}"]
         # 日度「主力净占比」与「涨跌幅」的滚动相关:负相关 = 逆向资金,正相关 = 追涨资金
-        cnt_w = _roll_sum(valid.astype(float), w)
-        mx, my = _div(_roll_sum(net_rate_day, w), cnt_w), _div(_roll_sum(r0, w), cnt_w)
-        cov = _div(_roll_sum(net_rate_day * r0, w), cnt_w) - mx * my
+        cnt_w = _roll_sum(flow_valid["net"].astype(float), w)
+        mx, my = _div(_roll_sum(net_rate_day, w), cnt_w), _div(_roll_sum(paired_ret, w), cnt_w)
+        cov = _div(_roll_sum(net_rate_day * paired_ret, w), cnt_w) - mx * my
         vx = _div(_roll_sum(net_rate_day * net_rate_day, w), cnt_w) - mx * mx
-        vy = _div(_roll_sum(r0 * r0, w), cnt_w) - my * my
+        vy = _div(_roll_sum(paired_ret * paired_ret, w), cnt_w) - my * my
         f[f"frc{w}"] = np.where(cnt_w >= w * 0.9, _div(cov, np.sqrt(np.clip(vx * vy, 0.0, None))), np.nan)
     streak = np.zeros(pct.shape)
     alive = flow["net"] > 0
@@ -451,13 +590,13 @@ def add_residual_flow(f: Dict[str, np.ndarray]) -> None:
 
 def build_targets(panel: RPanel, f: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
     """前向收益(%):sig{N}=t→t+N;nxt{N}=t+1→t+1+N(可成交口径);mfe{N}/mae{N} 相对 t+1 买入价。"""
-    price, pct = f["price"], panel.pct
+    price, pct = raw_price_chain(panel), panel.pct
     t_count = price.shape[0]
     exists = np.isfinite(pct)
     limits = limit_matrix(panel)
     out: Dict[str, np.ndarray] = {}
     nxt_valid = np.zeros(pct.shape, dtype=bool)
-    nxt_valid[:-1] = f["valid"][1:] & ~(pct[1:] >= limits[1:])       # t+1 有成交且收盘未封涨停
+    nxt_valid[:-1] = _raw_valid(panel)[1:] & ~(pct[1:] >= limits[1:])       # t+1 有成交且收盘未封涨停
     out["buyable"] = nxt_valid
     miss = np.cumsum(~exists, axis=0)                                  # 缺行累计,用于「区间内每天都有行」
     for n in HORIZONS:
@@ -604,7 +743,7 @@ def factor_stat(name: str, factor: np.ndarray, target: np.ndarray, mask: np.ndar
 
 def rank_in(arr: np.ndarray, mask: np.ndarray, days: Iterable[int], min_n: int = 50) -> np.ndarray:
     """逐日在 mask 内的秩分位 (0,1);mask 外 / 因子缺失 → NaN。"""
-    out = np.full(arr.shape, np.nan, dtype=np.float32)
+    out = np.full(arr.shape, np.nan)
     for t in days:
         ok = mask[t] & np.isfinite(arr[t])
         n = int(ok.sum())
@@ -881,8 +1020,8 @@ def stage_fm(rs: Research, horizons: Sequence[int]) -> None:
             for (name, e, et, es), (_, b, bt, _), (_, c, ct, _) in zip(res["excess"], res["boom"], res["crash"]):
                 tag = ("正偏度" if b > 0 > c else "负偏度" if b < 0 < c else "双尾变厚" if b > 0 else "双尾变薄")
                 print(f"{name:<13}|{e:>+7.2f}{et:>+6.1f}{es * 100:>4.0f}% |{b:>+7.2f}{bt:>+6.1f} |{c:>+7.2f}{ct:>+6.1f} | {tag}")
-    if "ln_mv" in f:
-        print(f"\n== 规模稳健性:加入流通市值(最近一期 {rs.panel.mv_date} × 复权价格比)后,逆向资金因子是否仍成立 ==")
+    if "ln_mv" in f and np.isfinite(f["ln_mv"]).any():
+        print("\n== 规模稳健性:加入同日 daily_basic 流通市值(缺失保留)后,逆向资金因子是否仍成立 ==")
         print(f"{'cohort / 持有期':<34}" + "".join(f"{n:>22}" for n in ("dip60", "frc60", "skew20", "ln_mv")))
         for label, cohort in cohorts:
             for h in horizons:
@@ -890,6 +1029,8 @@ def stage_fm(rs: Research, horizons: Sequence[int]) -> None:
                 by = {name: (e, t, s) for name, e, t, s in res["excess"]}
                 print(f"{label[:24] + ' ' + str(h) + '日':<34}" + "".join(
                     f"{by[n][0]:>+9.2f} (t{by[n][1]:>+5.1f},{by[n][2] * 100:>3.0f}%)" for n in ("dip60", "frc60", "skew20", "ln_mv")))
+    else:
+        print("\n规模稳健性未检验：同日 daily_basic 流通市值缺失，不用最新快照回填。")
 
 
 # ============================== 底部埋伏策略(研究口径,与 analysis/bull_stock_factors 一致) ==============================
@@ -944,7 +1085,7 @@ def _eval(rs: Research, picks: np.ndarray, gate: Optional[np.ndarray], h: int) -
 
 def simulate_exits(rs: Research, picks: np.ndarray, h: int = 20) -> None:
     """出场规则对单笔收益分布的影响:t+1 收盘买入,最长持有 h 日,按收盘价触发(跌停卖不出未建模)。"""
-    days, tr, price = rs.days(h), rs.tradable(h), rs.f["price"]
+    days, tr, price = rs.days(h), rs.tradable(h), raw_price_chain(rs.panel)
     sel = np.zeros(picks.shape, dtype=bool)
     sel[days] = (picks & tr)[days]
     tt, ii = np.nonzero(sel)
@@ -984,7 +1125,7 @@ def simulate_portfolio(rs: Research, picks: np.ndarray, h: int = 20, cost: float
     返回区间累计收益(%)、最大回撤(%)、日波动(%)及扣费后累计(每批一进一出扣 ``cost`` %)。
     基准用同一套机制跑「全部可成交股票」,所以两条曲线的差就是选股的贡献。
     """
-    days, tr, price = rs.days(h), rs.tradable(h), rs.f["price"]
+    days, tr, price = rs.days(h), rs.tradable(h), raw_price_chain(rs.panel)
     t_count = price.shape[0]
     total, active = np.zeros(t_count), np.zeros(t_count)
     for s_day in days:
@@ -1130,25 +1271,28 @@ _LEAN_COLS = ("ts_code", "name", "pct_change", "close", "net_amount", "net_amoun
 def production_picks(db: str, rs: Research) -> Dict[str, np.ndarray]:
     """走实盘代码路径逐日滚动选股:库行 → build_day_slice → assemble_panel → repair_panel → compute_features。
 
+    每日仅将最近 LOOKBACK 行交给修复,与 _default_bull 的查询边界相同。
     返回 {策略key: (T,N) bool},列顺序对齐研究面板。
     """
-    conn = _connect(db)
-    sql = f"SELECT {','.join(_LEAN_COLS)} FROM moneyflow_dc WHERE top_n=0 AND trade_date=?"
-    slices = [(d, bf.build_day_slice([dict(zip(_LEAN_COLS, r)) for r in conn.execute(sql, (d,))]))
-              for d in rs.panel.dates]
+    with closing(_connect(db)) as conn:
+        conn.execute("BEGIN")
+        sql = f"SELECT {','.join(_LEAN_COLS)} FROM moneyflow_dc WHERE top_n=0 AND trade_date=? ORDER BY ts_code"
+        slices = [(d, bf.build_day_slice([dict(zip(_LEAN_COLS, r)) for r in conn.execute(sql, (d,))]))
+                  for d in rs.panel.dates]
     panel = bf.assemble_panel(slices)
-    bf.repair_panel(panel)
     col = np.array([rs.panel.codes.index(c) for c in panel.codes])
     out = {key: np.zeros(rs.panel.pct.shape, dtype=bool) for key in bf.STRATEGIES}
     for t in range(bf.LOOKBACK - 1, len(panel.dates)):
-        f = bf.compute_features(panel, t)
+        snapshot = _panel_prefix(panel, t + 1, start=t - bf.LOOKBACK + 1)
+        bf.repair_panel(snapshot)
+        f = bf.compute_features(snapshot)
         for key, strategy in bf.STRATEGIES.items():
             out[key][t, col] = strategy.mask(f) & f["eligible"]
     return out
 
 
 def stage_parity(rs: Research, db: str) -> None:
-    """实盘路径(逐日 61 行窗口、float64、行级四舍五入)与研究路径(整段向量化、float32)选出的股票是否一致。"""
+    """核验独立 SQL→实盘切片路径与研究共用生产策略因子后是否逐股逐日一致。"""
     prod, spec = production_picks(db, rs), ambush(rs)
     days = np.arange(bf.LOOKBACK - 1, len(rs.panel.dates))
     print(f"{'策略':<16}{'实盘路径入选(股·日)':>14}{'研究路径':>10}{'交集':>10}{'一致率(交/并)':>12}{'最新一日 实盘/研究/交集':>22}")
@@ -1164,6 +1308,8 @@ def stage_parity(rs: Research, db: str) -> None:
 
 
 def main() -> None:
+    print("研究口径:信号逐截止日修复，标签取原始涨跌幅链；本地表没有初次可得时间，"
+          "无法验证历史数据版本。收盘买卖为假设，结果不是可执行成交或实盘收益证明。", file=sys.stderr)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--db", default=DESKTOP_DB, help="SQLite 路径(只读);默认桌面软件实库")
     p.add_argument("--cache", default=DEFAULT_CACHE, help="面板缓存目录")

@@ -38,7 +38,9 @@ def compute_chip_concentration(
             'turnover_stability': 0-100, 高=换手率稳定
         }
     """
-    if not turnover_rate_recent or len(turnover_rate_recent) < 3:
+    if (turnover_rate_recent is None or len(turnover_rate_recent) < 3
+            or not np.isfinite(turnover_rate_recent).all()
+            or float_share_chg_ratio is None or not np.isfinite(float_share_chg_ratio)):
         return {'chip_locked': None, 'turnover_stability': None}
 
     avg_turnover = np.mean(turnover_rate_recent)
@@ -51,7 +53,7 @@ def compute_chip_concentration(
     elif avg_turnover <= 8:
         turnover_score = 100 - (avg_turnover - 2) * 5  # 线性递减
     else:
-        turnover_score = max(0, 100 - (avg_turnover - 8) * 10)
+        turnover_score = max(0, 70 - (avg_turnover - 8) * 10)
 
     # 稳定性: 标准差越小越好
     stability_score = max(0, 100 - std_turnover * 20)
@@ -88,7 +90,9 @@ def compute_volume_anomaly(
             'volume_surge_risk': 0-100, 异常放量风险
         }
     """
-    if volume_ratio is None or volume_ratio <= 0:
+    if (any(v is None or not np.isfinite(v) for v in
+            (volume_ratio, price_chg, volume_chg, avg_volume_20d, recent_high_volume_days))
+            or volume_ratio <= 0 or avg_volume_20d <= 0):
         return {'volume_quality': None, 'volume_surge_risk': None}
 
     # 量价配合度
@@ -117,7 +121,7 @@ def compute_volume_anomaly(
 
     return {
         'volume_quality': round(quality, 2),
-        'volume_surge_risk': round(surge_risk, 2)
+        'volume_surge_risk': round(min(100, surge_risk), 2)
     }
 
 
@@ -261,7 +265,7 @@ def validate_factor_ic(
     factor_values: pd.Series,
     forward_returns: pd.Series,
     method: str = 'spearman'
-) -> Dict[str, float]:
+) -> Dict[str, Optional[float]]:
     """计算因子 IC (Information Coefficient)
 
     Args:
@@ -277,17 +281,21 @@ def validate_factor_ic(
             'ic_ir': IC信息比率 (mean/std)
         }
     """
+    if method not in ('spearman', 'pearson'):
+        raise ValueError('method 必须是 spearman 或 pearson')
+    factor_values = pd.to_numeric(factor_values, errors='coerce').replace([np.inf, -np.inf], np.nan)
+    forward_returns = pd.to_numeric(forward_returns, errors='coerce').replace([np.inf, -np.inf], np.nan)
     if method == 'spearman':
         ic = factor_values.corr(forward_returns, method='spearman')
     else:
         ic = factor_values.corr(forward_returns, method='pearson')
 
-    # 这里简化返回,实际应该用滚动窗口计算时序IC
+    # 没有日期/截面分组时只能计算一个总体相关系数,不能声称得到时序稳定性。
     return {
-        'ic': round(ic, 4),
-        'ic_mean': round(ic, 4),  # 需要时序数据
-        'ic_std': 0.0,  # 占位
-        'ic_ir': 0.0    # 占位
+        'ic': round(ic, 4) if pd.notna(ic) else None,
+        'ic_mean': None,
+        'ic_std': None,
+        'ic_ir': None,
     }
 
 
@@ -306,6 +314,11 @@ def backtest_factor_monotonicity(
         DataFrame with columns: [quantile, count, mean_return, win_rate]
     """
     df = df.copy()
+    for column in (factor_col, return_col):
+        df[column] = pd.to_numeric(df[column], errors='coerce').replace([np.inf, -np.inf], np.nan)
+    df = df.dropna(subset=[factor_col, return_col])
+    if df.empty:
+        return pd.DataFrame(columns=['quantile', 'count', 'mean_return', 'win_rate'])
     df['quantile'] = pd.qcut(df[factor_col], q=n_quantiles, labels=False, duplicates='drop')
 
     results = df.groupby('quantile').agg({

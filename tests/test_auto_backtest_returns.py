@@ -4,8 +4,20 @@ Covers the next-open-buy / N-th-day-close-sell methodology and robustness
 against intraday-polluted '1d' rows. Pure logic — no network, no sqlite.
 """
 import pandas as pd
+import pytest
 
 from scripts.auto_backtest import compute_forward_returns, _collapse_to_daily
+
+
+@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan')])
+def test_nonfinite_entry_price_is_not_a_return(value):
+    df = _series([('2026-03-03', value, 11, 9, 10)])
+    assert compute_forward_returns(df, '2026-03-02') == {}
+
+
+def test_nonfinite_exit_price_does_not_become_infinite_profit():
+    df = _series([('2026-03-03', 10, 11, 9, float('inf'))])
+    assert compute_forward_returns(df, '2026-03-02') == {'buy_price': 10}
 
 
 def _series(rows):

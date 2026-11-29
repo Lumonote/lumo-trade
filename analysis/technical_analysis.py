@@ -24,13 +24,13 @@ class TechnicalAnalysis:
 
     @staticmethod
     def calculate_rsi(data, period=14):
-        """计算RSI指标"""
+        """计算简单均值版 RSI；period 个涨跌需要 period + 1 个收盘价。"""
         delta = data.diff()
-        gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+        gain = delta.clip(lower=0).rolling(window=period).mean()
+        loss = (-delta.clip(upper=0)).rolling(window=period).mean()
         rs = gain / loss
         rsi = 100 - (100 / (1 + rs))
-        return rsi
+        return rsi.mask((gain == 0) & (loss == 0), 50.0)
 
     @staticmethod
     def calculate_macd(data, fast=12, slow=26, signal=9):
@@ -62,9 +62,9 @@ class TechnicalAnalysis:
         rsv = np.where(denominator.values == 0, np.nan, ((close - lowest_low) / denominator) * 100)
         rsv = pd.Series(rsv, index=close.index).clip(lower=0, upper=100)
 
-        # 使用alpha=1/3的EMA（等价于com=2），并禁用adjust以更贴近逐步更新
-        k = rsv.ewm(alpha=1 / 3, adjust=False).mean()
-        d = k.ewm(alpha=1 / 3, adjust=False).mean()
+        # 默认 alpha=1/3；自定义平滑周期也必须参与计算。
+        k = rsv.ewm(alpha=1 / d_period, adjust=False).mean()
+        d = k.ewm(alpha=1 / j_period, adjust=False).mean()
         j = 3 * k - 2 * d
 
         return k, d, j
@@ -347,7 +347,7 @@ class QuantitativeModels:
 
         self.signals['balance_dual_moving'] = signals
         self.models_performance['balance_dual_moving'] = {
-            '胜率': '65%',
+            '胜率': '未回测',
             '适用人群': '短线交易者',
             '中文名称': '均量双动模型',
             '核心策略': 'EMA均线交叉+成交量指标'
@@ -374,7 +374,7 @@ class QuantitativeModels:
 
         self.signals['multi_breakthrough'] = signals
         self.models_performance['multi_breakthrough'] = {
-            '胜率': '70%',
+            '胜率': '未回测',
             '适用人群': '趋势跟踪型交易者',
             '中文名称': '多排突破模型',
             '核心策略': '均线多头排列+箱体突破'
@@ -400,7 +400,7 @@ class QuantitativeModels:
 
         self.signals['support_resistance'] = signals
         self.models_performance['support_resistance'] = {
-            '胜率': '68%',
+            '胜率': '未回测',
             '适用人群': '中长线投资者',
             '中文名称': '主力支撑模型',
             '核心策略': '支撑线+主力资金进场信号'
@@ -427,7 +427,7 @@ class QuantitativeModels:
 
         self.signals['trend_pullback'] = signals
         self.models_performance['trend_pullback'] = {
-            '胜率': '72%',
+            '胜率': '未回测',
             '适用人群': '激进型短线交易者',
             '中文名称': '强势拉升模型',
             '核心策略': '均线多头+放量阳线+短期涨幅'
@@ -452,7 +452,7 @@ class QuantitativeModels:
 
         self.signals['ma_resonance'] = signals
         self.models_performance['ma_resonance'] = {
-            '胜率': '67%',
+            '胜率': '未回测',
             '适用人群': '技术分析型交易者',
             '中文名称': '均线共振模型',
             '核心策略': '短期均线与长期均线交叉'
@@ -477,7 +477,7 @@ class QuantitativeModels:
 
         self.signals['super_reversal'] = signals
         self.models_performance['super_reversal'] = {
-            '胜率': '69%',
+            '胜率': '未回测',
             '适用人群': '风险偏好较低的投资者',
             '中文名称': '超跌反弹模型',
             '核心策略': 'RSI指标筛选超跌反弹机会'
@@ -503,7 +503,7 @@ class QuantitativeModels:
 
         self.signals['capital_trend'] = signals
         self.models_performance['capital_trend'] = {
-            '胜率': '71%',
+            '胜率': '未回测',
             '适用人群': '中长线趋势交易者',
             '中文名称': '资金趋势模型',
             '核心策略': '均线强弱指标+主力/散户资金线'
@@ -529,7 +529,7 @@ class QuantitativeModels:
 
         self.signals['volume_breakthrough'] = signals
         self.models_performance['volume_breakthrough'] = {
-            '胜率': '66%',
+            '胜率': '未回测',
             '适用人群': 'ETF或指数交易者',
             '中文名称': '放量突破策略',
             '核心策略': '突破20日高点+成交量翻倍'
@@ -556,7 +556,7 @@ class QuantitativeModels:
 
         self.signals['three_sisters'] = signals
         self.models_performance['three_sisters'] = {
-            '胜率': '73%',
+            '胜率': '未回测',
             '适用人群': '激进型投资者',
             '中文名称': '三妖齐聚模型',
             '核心策略': '多因子共振(资金+超势+形态)'
@@ -587,7 +587,7 @@ class QuantitativeModels:
 
         self.signals['macd_axis_golden_cross'] = signals
         self.models_performance['macd_axis_golden_cross'] = {
-            '胜率': '75%',
+            '胜率': '未回测',
             '适用人群': '趋势跟踪型交易者',
             '中文名称': 'MACD零轴上方首次金叉',
             '核心策略': 'MACD慢线上穿后首次快线上穿'
@@ -655,7 +655,7 @@ class QuantitativeModels:
 
         self.signals['six_dimension_resonance'] = signals
         self.models_performance['six_dimension_resonance'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '专业量化交易者',
             '中文名称': '六维共振擒牛术',
             '核心策略': 'MACD、KDJ、RSI、LWR、BBI、MTM六大因子共振'
@@ -727,7 +727,7 @@ class QuantitativeModels:
 
         self.signals['statistical_quantitative'] = signals
         self.models_performance['statistical_quantitative'] = {
-            '胜率': '65%-75%',
+            '胜率': '未回测',
             '适用人群': '统计学量化交易者',
             '中文名称': '基于统计学的股票量化方案',
             '核心策略': 'K线形态数字化描述和统计分析'
@@ -789,7 +789,7 @@ class QuantitativeModels:
 
         self.signals['super_profit_limit_up'] = signals
         self.models_performance['super_profit_limit_up'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '涨停板专业交易者',
             '中文名称': '超盈涨停量化模型',
             '核心策略': '筹码分布+量价变化+趋势结构综合验证'
@@ -870,7 +870,7 @@ class QuantitativeModels:
 
         self.signals['turtle_trading_system'] = signals
         self.models_performance['turtle_trading_system'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '中长线趋势跟踪者',
             '中文名称': '海龟交易系统',
             '核心策略': '20日突破入场+10日跌破出场+ATR止损'
@@ -921,7 +921,7 @@ class QuantitativeModels:
 
         self.signals['atr_momentum'] = signals
         self.models_performance['atr_momentum'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '各类市场环境交易者',
             '中文名称': 'ATR动量模型',
             '核心策略': 'ATR标准化波动率+动量指标+价格通道突破'
@@ -973,7 +973,7 @@ class QuantitativeModels:
 
         self.signals['cta_trend_strategy'] = signals
         self.models_performance['cta_trend_strategy'] = {
-            '胜率': '70%-75%',
+            '胜率': '未回测',
             '适用人群': '期货、股票、外汇交易者',
             '中文名称': 'CTA量化趋势策略',
             '核心策略': '双均线交叉+布林带突破+趋势强度验证'
@@ -983,6 +983,7 @@ class QuantitativeModels:
     def analyze_model_17_machine_learning_rf(self):
         """模型17: 机器学习随机森林模型 - 多因子评分"""
         signals = []
+        implementation = 'sklearn_random_forest'
 
         try:
             from sklearn.ensemble import RandomForestClassifier
@@ -996,66 +997,60 @@ class QuantitativeModels:
                 'atr', 'vwap', 'order_flow_imbalance'
             ]
 
-            feature_matrix = self.df[features].fillna(0)
-
-            # 使用历史已知收益做label (shift(+5)=过去5日收益, 无未来泄露)
-            past_return = self.df['close'] / self.df['close'].shift(5) - 1
-            labels = np.where(past_return > 0.03, 1,
-                              np.where(past_return < -0.03, -1, 0))
-
-            # 用DataFrame索引对齐, 去除NaN
-            label_series = pd.Series(labels, index=self.df.index)
-            valid_mask = label_series.notna() & feature_matrix.notna().all(axis=1)
-            valid_idx = self.df.index[valid_mask]
-
-            if len(valid_idx) < 50:
-                return [0] * len(self.df)
-
-            X_valid = feature_matrix.loc[valid_idx]
-            y_valid = label_series.loc[valid_idx].values.astype(int)
-
-            # 时间序列分割: 前80%训练, 后20%预测
-            split_point = int(len(X_valid) * 0.8)
-            X_train = X_valid.iloc[:split_point]
-            y_train = y_valid[:split_point]
-            X_test = X_valid.iloc[split_point:]
-
-            scaler = StandardScaler()
-            X_train_scaled = scaler.fit_transform(X_train)
-            X_test_scaled = scaler.transform(X_test)
-
-            rf_model = RandomForestClassifier(
-                n_estimators=100,
-                max_depth=10,
-                min_samples_split=10,
-                min_samples_leaf=5,
-                random_state=42
-            )
-            rf_model.fit(X_train_scaled, y_train)
-
-            predictions = rf_model.predict(X_test_scaled)
-
-            # 用原始DataFrame索引对齐信号
+            feature_matrix = self.df[features].replace([np.inf, -np.inf], np.nan)
+            valid_features = feature_matrix.notna().all(axis=1).to_numpy()
+            # 每条训练样本预测其后 5 日收益；只有 i-5 及以前的标签在 i 日已兑现。
+            horizon = 5
+            forward_return = self.df['close'].shift(-horizon) / self.df['close'] - 1
+            valid_labels = np.isfinite(forward_return.to_numpy())
+            labels = np.where(forward_return > 0.03, 1,
+                              np.where(forward_return < -0.03, -1, 0))
+            positions = np.arange(len(self.df))
             signals = [0] * len(self.df)
-            test_indices = X_test.index
-            for idx, pred in zip(test_indices, predictions):
-                pos = self.df.index.get_loc(idx)
-                signals[pos] = int(pred)
+            rf_model = None
+            last_fit = -20
+            for i in range(len(self.df)):
+                if not valid_features[i]:
+                    continue
+                # 固定 20 根重训一次，节奏不依赖数据总长度，追加数据不改写历史信号。
+                if rf_model is None or i - last_fit >= 20:
+                    train_mask = valid_features & valid_labels & (positions <= i - horizon)
+                    if train_mask.sum() < 50:
+                        continue
+                    scaler = StandardScaler()
+                    training = scaler.fit_transform(feature_matrix.iloc[train_mask])
+                    rf_model = RandomForestClassifier(
+                        n_estimators=100,
+                        max_depth=10,
+                        min_samples_split=10,
+                        min_samples_leaf=5,
+                        random_state=42
+                    )
+                    rf_model.fit(training, labels[train_mask])
+                    last_fit = i
+                current = scaler.transform(feature_matrix.iloc[[i]])
+                signals[i] = int(rf_model.predict(current)[0])
 
         except ImportError:
             signals = self._simplified_ml_logic()
+            implementation = 'rule_fallback'
 
         self.signals['machine_learning_rf'] = signals
         self.models_performance['machine_learning_rf'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '专业量化团队',
-            '中文名称': '机器学习随机森林模型',
-            '核心策略': '多因子技术指标特征+随机森林分类'
+            '中文名称': ('机器学习随机森林模型' if implementation == 'sklearn_random_forest'
+                       else '多因子规则模型（依赖缺失回退）'),
+            '核心策略': ('多因子技术指标特征+随机森林分类'
+                       if implementation == 'sklearn_random_forest'
+                       else 'RSI、MACD、动量、成交量固定阈值加权'),
+            'implementation': implementation,
+            'model_family': ('random_forest' if implementation == 'sklearn_random_forest' else 'rules'),
         }
         return signals
 
     def _simplified_ml_logic(self):
-        """简化的机器学习逻辑（当sklearn不可用时）"""
+        """固定阈值规则回退（未训练机器学习模型，保留旧方法名兼容调用方）。"""
         signals = []
 
         # 多因子加权评分
@@ -1151,7 +1146,7 @@ class QuantitativeModels:
 
         self.signals['multi_factor_alpha'] = signals
         self.models_performance['multi_factor_alpha'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '中性策略投资者',
             '中文名称': '多因子Alpha策略',
             '核心策略': '基本面+技术面+情绪面多因子加权'
@@ -1197,7 +1192,7 @@ class QuantitativeModels:
 
         self.signals['pairs_trading_arbitrage'] = signals
         self.models_performance['pairs_trading_arbitrage'] = {
-            '胜率': '65%-75%',
+            '胜率': '未回测',
             '适用人群': '均值回归交易者',
             '中文名称': '均线偏离回归策略',
             '核心策略': 'MA60偏离度Z-score+趋势确认'
@@ -1265,7 +1260,7 @@ class QuantitativeModels:
 
         self.signals['hft_microstructure'] = signals
         self.models_performance['hft_microstructure'] = {
-            '胜率': '65%-75%',
+            '胜率': '未回测',
             '适用人群': '量价分析交易者',
             '中文名称': '高频微观结构模型',
             '核心策略': '订单流不平衡+微秒级信号+成交量微观结构'
@@ -1284,18 +1279,17 @@ class QuantitativeModels:
         conversion_line = (high.rolling(9).max() + low.rolling(9).min()) / 2
         # 基准线 (26日中点)
         base_line = (high.rolling(26).max() + low.rolling(26).min()) / 2
-        # 先行带A (转换线+基准线)/2，前移26
-        leading_span_a = (conversion_line + base_line) / 2
+        # 当前日云图来自 26 根之前计算的先行带，不是当前日未投影的中点。
+        leading_span_a = ((conversion_line + base_line) / 2).shift(26)
         # 先行带B (52日中点)，前移26
-        leading_span_b = (high.rolling(52).max() + low.rolling(52).min()) / 2
-        # 延迟线 (收盘价后移26)
-        lagging_span = close.shift(-26)
+        leading_span_b = ((high.rolling(52).max() + low.rolling(52).min()) / 2).shift(26)
 
-        for i in range(52, len(self.df)):
+        for i in range(77, len(self.df)):
             signal = 0
 
             # 云图突破信号
-            if pd.notna(conversion_line.iloc[i]) and pd.notna(base_line.iloc[i]):
+            if all(pd.notna(line.iloc[i]) for line in
+                   (conversion_line, base_line, leading_span_a, leading_span_b)):
                 # 多头突破：转换线上穿基准线 + 价格在云图上方
                 if (conversion_line.iloc[i] > base_line.iloc[i] and
                         conversion_line.iloc[i - 1] <= base_line.iloc[i - 1] and
@@ -1309,12 +1303,12 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        # 填充前52个数据
-        signals = [0] * 52 + signals
+        # 52 根窗口向前投影 26 根后，首个完整云图位于索引 77。
+        signals = [0] * min(77, len(self.df)) + signals
 
         self.signals['ichimoku_cloud'] = signals
         self.models_performance['ichimoku_cloud'] = {
-            '胜率': '84%',
+            '胜率': '未回测',
             '适用人群': '趋势交易者/波段交易者',
             '中文名称': '一目均衡表云图策略',
             '核心策略': '云图突破+多重时间框架+支撑阻力'
@@ -1357,11 +1351,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 20 + signals
+        signals = [0] * min(20, len(self.df)) + signals
 
         self.signals['bollinger_squeeze'] = signals
         self.models_performance['bollinger_squeeze'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '波动率交易者/突破交易者',
             '中文名称': '布林带收窄突破策略',
             '核心策略': 'Squeeze检测+波动率突破+趋势确认'
@@ -1374,11 +1368,7 @@ class QuantitativeModels:
         close = self.df['close']
 
         # RSI
-        delta = close.diff()
-        gain = delta.where(delta > 0, 0).rolling(14).mean()
-        loss = -delta.where(delta < 0, 0).rolling(14).mean()
-        rs = gain / loss
-        rsi = 100 - (100 / (1 + rs))
+        rsi = self.ta.calculate_rsi(close, 14)
 
         for i in range(28, len(self.df)):
             signal = 0
@@ -1398,11 +1388,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 28 + signals
+        signals = [0] * min(28, len(self.df)) + signals
 
         self.signals['rsi_divergence'] = signals
         self.models_performance['rsi_divergence'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '反转交易者/摆动交易者',
             '中文名称': 'RSI背离策略',
             '核心策略': '顶底背离+超买超卖+趋势反转'
@@ -1438,11 +1428,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 20 + signals
+        signals = [0] * min(20, len(self.df)) + signals
 
         self.signals['stochastic_momentum'] = signals
         self.models_performance['stochastic_momentum'] = {
-            '胜率': '83%',
+            '胜率': '未回测',
             '适用人群': '短线交易者/日内交易者',
             '中文名称': '随机动量指标策略',
             '核心策略': 'SMI金叉死叉+超买超卖+动量确认'
@@ -1494,11 +1484,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 21 + signals
+        signals = [0] * min(21, len(self.df)) + signals
 
         self.signals['volume_price_trend'] = signals
         self.models_performance['volume_price_trend'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '量价分析者/趋势交易者',
             '中文名称': '量价趋势策略',
             '核心策略': 'VPT+OBV双确认+成交量趋势'
@@ -1563,7 +1553,7 @@ class QuantitativeModels:
 
         self.signals['parabolic_sar'] = signals
         self.models_performance['parabolic_sar'] = {
-            '胜率': '82%',
+            '胜率': '未回测',
             '适用人群': '趋势跟踪者/波段交易者',
             '中文名称': '抛物线SAR跟踪止损策略',
             '核心策略': 'SAR反转+动态止损+趋势跟踪'
@@ -1600,11 +1590,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 21 + signals
+        signals = [0] * min(21, len(self.df)) + signals
 
         self.signals['chaikin_money_flow'] = signals
         self.models_performance['chaikin_money_flow'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '资金流向分析者/中线交易者',
             '中文名称': '蔡金资金流量策略',
             '核心策略': 'CMF+Chaikin Oscillator+资金流向'
@@ -1641,11 +1631,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 13 + signals
+        signals = [0] * min(13, len(self.df)) + signals
 
         self.signals['elder_ray'] = signals
         self.models_performance['elder_ray'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '多空力量分析者/波段交易者',
             '中文名称': '艾尔德射线策略',
             '核心策略': '牛熊力量对比+趋势确认+买卖压力'
@@ -1685,11 +1675,11 @@ class QuantitativeModels:
 
             signals.append(signal)
 
-        signals = [0] * 20 + signals
+        signals = [0] * min(20, len(self.df)) + signals
 
         self.signals['vwap_deviation'] = signals
         self.models_performance['vwap_deviation'] = {
-            '胜率': '65%-75%',
+            '胜率': '未回测',
             '适用人群': '波段交易者',
             '中文名称': 'VWAP偏离度策略',
             '核心策略': 'VWAP均值回归+标准差带+偏离度'
@@ -1714,9 +1704,10 @@ class QuantitativeModels:
                 else:
                     try:
                         # 计算分形维度
-                        n1 = prices.iloc[i - period * 2:i - period].max() - prices.iloc[i - period * 2:i - period].min()
-                        n2 = prices.iloc[i - period:i].max() - prices.iloc[i - period:i].min()
-                        n3 = prices.iloc[i - period * 2:i].max() - prices.iloc[i - period * 2:i].min()
+                        # 各段振幅须除以各自窗口长度；漏除会让 d≤1、alpha 恒为 1。
+                        n1 = (prices.iloc[i - period * 2:i - period].max() - prices.iloc[i - period * 2:i - period].min()) / period
+                        n2 = (prices.iloc[i - period:i].max() - prices.iloc[i - period:i].min()) / period
+                        n3 = (prices.iloc[i - period * 2:i].max() - prices.iloc[i - period * 2:i].min()) / (period * 2)
 
                         if n1 > 0 and n2 > 0 and n3 > 0:
                             d = (np.log(n1 + n2) - np.log(n3)) / np.log(2)
@@ -1749,14 +1740,14 @@ class QuantitativeModels:
 
                 signals.append(signal)
 
-            signals = [0] * 32 + signals
+            signals = [0] * min(32, len(self.df)) + signals
         except Exception as e:
             print(f"FRAMA计算错误: {str(e)}")
             signals = [0] * len(self.df)
 
         self.signals['fractal_adaptive_ma'] = signals
         self.models_performance['fractal_adaptive_ma'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '算法交易者/量化交易者',
             '中文名称': '分形自适应均线策略',
             '核心策略': 'FRAMA自适应+分形维度+趋势跟踪'
@@ -1833,18 +1824,15 @@ class QuantitativeModels:
         sell_signals = sum(1 for signals in self.signals.values() if signals and signals[-1] == -1)
         hold_signals = sum(1 for signals in self.signals.values() if signals and signals[-1] == 0)
 
-        # 高胜率模型统计
-        high_win_rate_models = [k for k, v in self.models_performance.items()
-                                if '80%' in str(v.get('胜率', '')) or '85%' in str(v.get('胜率', ''))]
-
         return {
             '模型总数': total_models,
             '买入信号数': buy_signals,
             '卖出信号数': sell_signals,
             '持有信号数': hold_signals,
             '信号一致性': f"{max(buy_signals, sell_signals, hold_signals) / total_models * 100:.1f}%",
-            '高胜率模型': len(high_win_rate_models),
-            '顶级模型名称': high_win_rate_models[:3] if high_win_rate_models else []
+            # 模型定义不含实测交易样本，不能据静态说明生成高胜率标签。
+            '高胜率模型': 0,
+            '顶级模型名称': []
         }
 
     def _get_bollinger_position(self):
@@ -2001,7 +1989,7 @@ class QuantitativeModels:
 
         self.signals['balance_dual_moving'] = signals.tolist()
         self.models_performance['balance_dual_moving'] = {
-            '胜率': '65%',
+            '胜率': '未回测',
             '适用人群': '短线交易者',
             '中文名称': '均量双动模型',
             '核心策略': 'EMA均线交叉+成交量指标'
@@ -2018,7 +2006,7 @@ class QuantitativeModels:
 
         self.signals['multi_breakthrough'] = signals.tolist()
         self.models_performance['multi_breakthrough'] = {
-            '胜率': '70%',
+            '胜率': '未回测',
             '适用人群': '趋势跟踪型交易者',
             '中文名称': '多排突破模型',
             '核心策略': '均线多头排列+箱体突破'
@@ -2035,7 +2023,7 @@ class QuantitativeModels:
 
         self.signals['six_dimension_resonance'] = signals.tolist()
         self.models_performance['six_dimension_resonance'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '专业量化交易者',
             '中文名称': '六维共振擒牛术',
             '核心策略': 'MACD、KDJ、RSI、LWR、BBI、MTM六大因子共振'
@@ -2060,7 +2048,7 @@ class QuantitativeModels:
 
         self.signals['super_reversal'] = signals.tolist()
         self.models_performance['super_reversal'] = {
-            '胜率': '69%',
+            '胜率': '未回测',
             '适用人群': '风险偏好较低的投资者',
             '中文名称': '超跌反弹模型',
             '核心策略': 'RSI指标筛选超跌反弹机会'
@@ -2091,7 +2079,7 @@ class QuantitativeModels:
 
         self.signals['volume_breakthrough'] = signals.tolist()
         self.models_performance['volume_breakthrough'] = {
-            '胜率': '66%',
+            '胜率': '未回测',
             '适用人群': 'ETF或指数交易者',
             '中文名称': '放量突破策略',
             '核心策略': '突破20日高点+成交量翻倍'
@@ -2131,7 +2119,7 @@ class QuantitativeModels:
 
         self.signals['turtle_trading_system'] = signals.tolist()
         self.models_performance['turtle_trading_system'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '中长线趋势跟踪者',
             '中文名称': '海龟交易系统',
             '核心策略': '20日突破入场+10日跌破出场+ATR止损'
@@ -2139,7 +2127,7 @@ class QuantitativeModels:
         return signals.tolist()
 
     def analyze_model_17_machine_learning_rf_optimized(self):
-        """模型17优化版: 机器学习随机森林模型 - 矢量化特征计算"""
+        """模型17优化路径：矢量化多因子规则，旧 API/key 保持兼容。"""
         if not self.use_optimized_calculation:
             return self.analyze_model_17_machine_learning_rf()
 
@@ -2165,10 +2153,12 @@ class QuantitativeModels:
 
         self.signals['machine_learning_rf'] = signals.tolist()
         self.models_performance['machine_learning_rf'] = {
-            '胜率': '70%-80%',
+            '胜率': '未回测',
             '适用人群': '专业量化团队',
-            '中文名称': '机器学习随机森林模型',
-            '核心策略': '多因子技术指标特征+随机森林分类'
+            '中文名称': '多因子规则模型',
+            '核心策略': 'RSI、MACD、动量、成交量固定阈值加权（无模型训练）',
+            'implementation': 'vectorized_rules',
+            'model_family': 'rules',
         }
         return signals.tolist()
 

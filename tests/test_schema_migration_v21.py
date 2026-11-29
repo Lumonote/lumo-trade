@@ -19,7 +19,7 @@ def conn(tmp_path):
 
 
 def test_migrate_creates_sector_tables(conn):
-    assert migrate(conn) == 21
+    assert migrate(conn) >= 21
     names = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     assert "sector_daily_metrics" in names
@@ -65,5 +65,6 @@ def test_sector_turning_signal_roundtrip(conn):
 
 
 def test_migrate_is_idempotent(conn):
-    assert migrate(conn) == 21
-    assert migrate(conn) == 21
+    current_version = migrate(conn)
+    assert current_version >= 21
+    assert migrate(conn) == current_version

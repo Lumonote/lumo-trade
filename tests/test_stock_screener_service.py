@@ -626,7 +626,7 @@ def test_meta_lists_bull_strategies_without_triggering_a_load(monkeypatch):
     assert "counts" not in bull
 
 
-def test_default_bull_reads_local_moneyflow_and_reloads_only_changed_days(tmp_path, monkeypatch):
+def test_default_bull_reads_local_moneyflow_and_invalidates_on_database_changes(tmp_path, monkeypatch):
     import pandas as pd
 
     from data_store import connection as conn_mod, moneyflow_repo
@@ -665,9 +665,32 @@ def test_default_bull_reads_local_moneyflow_and_reloads_only_changed_days(tmp_pa
         monkeypatch.setattr(moneyflow_repo, "get_day_lean",
                             lambda date, snapshot_top_n=0: loaded.append(date) or real(date, snapshot_top_n))
         moneyflow_repo.upsert_df(day_rows(days[61], 10.0), top_n=0)   # 新交易日入库
-        sc._BULL_RESULT.clear()
         second = sc._default_bull()
-        assert loaded == [days[61]] and days[0] not in sc._BULL_SLICES
+        assert loaded == days[1:62] and days[0] not in sc._BULL_SLICES
         assert second["date"] == days[61] and second["stocks"]["600001"]["lu20"] == 3
+
+        # 同一连接更正同日内容，行数不变，TTL 尚未过期也必须重算。
+        loaded.clear()
+        moneyflow_repo.upsert_df(day_rows(days[61], 0.0), top_n=0)
+        corrected = sc._default_bull()
+        assert corrected["stocks"]["600001"]["lu20"] == 2
+        assert loaded == days[1:62]
+        assert sc._default_bull() is corrected
+
+        # 其它连接提交更新由 SQLite data_version 检测，不能只依赖 total_changes。
+        import sqlite3
+        with sqlite3.connect(tmp_path / "k.sqlite") as other:
+            other.execute("UPDATE moneyflow_dc SET pct_change=10 WHERE trade_date=? AND ts_code=? AND top_n=0",
+                          (days[61], "600001.SH"))
+        external = sc._default_bull()
+        assert external["stocks"]["600001"]["lu20"] == 3
+
+        # 切到另一数据库时即使日期和行数相同，也不能复用旧库结果。
+        conn_mod.reset_for_testing()
+        monkeypatch.setenv("KRONOS_SQLITE_PATH", str(tmp_path / "another.sqlite"))
+        for date in days[1:62]:
+            moneyflow_repo.upsert_df(day_rows(date, 0.0), top_n=0)
+        switched = sc._default_bull()
+        assert switched["stocks"]["600001"]["lu20"] == 0
     finally:
         conn_mod.reset_for_testing()

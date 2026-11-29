@@ -512,30 +512,9 @@ class LumoHTMLReportGenerator:
             bb_state = risk.get('布林状态', None)
             atr_pct = risk.get('ATR(14)%', None)
 
-            # 量化模型总览
-            model_summary = analysis_data.get('model_summary', {}) or {}
-            win_rate_avg = model_summary.get('平均胜率', None)
-
-            # 若未提供平均胜率，则基于量化模型的“胜率”字段动态计算
-            if win_rate_avg in (None, 'N/A', ''):
-                qm = analysis_data.get('quantitative_models', {}) or {}
-                win_rates = []
-                for info in qm.values():
-                    wr = info.get('胜率')
-                    if isinstance(wr, str) and wr.strip().endswith('%'):
-                        try:
-                            win_rates.append(float(wr.strip().replace('%', '')))
-                        except Exception:
-                            pass
-                    elif isinstance(wr, (int, float)):
-                        win_rates.append(float(wr))
-                if win_rates:
-                    win_rate_avg = round(sum(win_rates) / len(win_rates), 1)
-                else:
-                    win_rate_avg = None
-
             # 生成综合建议（优化算法）
-            # 引入更稳健的综合评分：信号偏向、情绪分、胜率、市场/板块趋势、风险与波动
+            # 模型元数据与旧报告的“平均胜率”没有实测样本来源，不参与建议。
+            # 综合评分：信号偏向、情绪分、市场/板块趋势、风险与波动。
             recommendation = '🟡 观望'
 
             try:
@@ -556,16 +535,6 @@ class LumoHTMLReportGenerator:
                 elif '中' in rl:
                     risk_penalty = -10
 
-                # 胜率加成
-                win_bonus = 0
-                if isinstance(win_rate_avg, (int, float)):
-                    if win_rate_avg >= 65:
-                        win_bonus = 10
-                    elif win_rate_avg >= 55:
-                        win_bonus = 5
-                    elif win_rate_avg <= 45:
-                        win_bonus = -5
-
                 # 市场与板块趋势加成/扣分
                 trend_bonus = 0
                 if isinstance(primary_chg, (int, float)):
@@ -585,7 +554,6 @@ class LumoHTMLReportGenerator:
                 composite = (
                     signal_bias * 0.4 +          # 模型一致性更重要
                     (score - 50) * 0.5 +          # 情绪相对影响居中
-                    win_bonus +                    # 胜率作为辅助强弱参考
                     trend_bonus +                  # 市场与板块方向
                     risk_penalty +                 # 风险优先抑制
                     atr_penalty                    # 波动抑制
@@ -791,7 +759,8 @@ class LumoHTMLReportGenerator:
             model_data = {
                 'key': model_key,
                 'name': model_info.get('中文名称', model_key),
-                'win_rate': model_info.get('胜率', 'N/A'),
+                # 此输入只有模型定义，缺少样本/区间/成交口径，不能显示为实测胜率。
+                'win_rate': '待验证',
                 'target_group': model_info.get('适用人群', '未知'),
                 'strategy': model_info.get('核心策略', '未知'),
                 'signal': signal
@@ -819,7 +788,7 @@ class LumoHTMLReportGenerator:
                         <span class="header-name">模型名称</span>
                         <span class="header-group">适用人群</span>
                         <span class="header-strategy">核心策略</span>
-                        <span class="header-rate">胜率</span>
+                        <span class="header-rate">回测胜率</span>
                         <span class="header-signal">信号</span>
                     </div>
             """
@@ -845,7 +814,7 @@ class LumoHTMLReportGenerator:
                         <span class="header-name">模型名称</span>
                         <span class="header-group">适用人群</span>
                         <span class="header-strategy">核心策略</span>
-                        <span class="header-rate">胜率</span>
+                        <span class="header-rate">回测胜率</span>
                         <span class="header-signal">信号</span>
                     </div>
             """
@@ -878,7 +847,7 @@ class LumoHTMLReportGenerator:
                         <span class="header-name">模型名称</span>
                         <span class="header-group">适用人群</span>
                         <span class="header-strategy">核心策略</span>
-                        <span class="header-rate">胜率</span>
+                        <span class="header-rate">回测胜率</span>
                         <span class="header-signal">信号</span>
                     </div>
             """

@@ -841,25 +841,6 @@ class OpportunityReportGenerator:
         except Exception:
             df = None
 
-        if df is None or getattr(df, 'empty', True):
-            try:
-                import tushare as ts
-                import pandas as pd
-
-                token = load_tushare_token()
-                if token:
-                    pro = ts.pro_api(token)
-                    ts_code = f"{code}.SH" if code.startswith(('5', '6', '9')) else f"{code}.SZ"
-                    start_date = (datetime.now() - timedelta(days=90)).strftime('%Y%m%d')
-                    end_date = (datetime.now() + timedelta(days=1)).strftime('%Y%m%d')
-                    df = pro.daily(ts_code=ts_code, start_date=start_date, end_date=end_date)
-                    if df is not None and not df.empty:
-                        df = df.rename(columns={'trade_date': 'timestamps'})
-                        df['timestamps'] = pd.to_datetime(df['timestamps'])
-                        df = df.sort_values('timestamps').reset_index(drop=True)
-            except Exception:
-                df = None
-
         if df is not None and not getattr(df, 'empty', True):
             try:
                 import pandas as pd
@@ -877,29 +858,53 @@ class OpportunityReportGenerator:
         self._price_history_cache[code] = None
         return None
 
-    def _calculate_post_selection_return(self, stock_code: str, report_date: str) -> Optional[float]:
+    def _post_selection_mark(self, stock_code: str, report_date: str, as_of: datetime):
+        """Strict adjusted daily valuation; never imply an executed buy or sale."""
         try:
+            import math
             import pandas as pd
-
+            from data_store.backtest_recommendation_repo import decision_calendar
+            from data_store.price_provenance import price_basis_status
+            from scripts.auto_backtest import _completed_daily_bars
+            from scripts.analyze_installed_opportunities import _valid_bar, entry_untradeable
             price_df = self._load_price_history(stock_code)
             if price_df is None or price_df.empty or 'timestamps' not in price_df.columns:
                 return None
-
+            if not price_basis_status(price_df)['verified']:
+                return None
             report_dt = pd.to_datetime(report_date).normalize()
-            normalized_df = price_df.copy()
+            normalized_df = _completed_daily_bars(price_df, as_of)
             normalized_df['trade_date'] = pd.to_datetime(normalized_df['timestamps']).dt.normalize()
             future_data = normalized_df[normalized_df['trade_date'] > report_dt].copy()
-            if future_data.empty:
+            if future_data.empty or future_data.trade_date.duplicated().any():
                 return None
-
-            buy_price = _to_float_safe(future_data.iloc[0].get('open'))
-            latest_close = _to_float_safe(future_data.iloc[-1].get('close'))
-            if buy_price in (None, 0) or latest_close is None:
+            days = sorted(pd.to_datetime(day).normalize() for day in decision_calendar())
+            complete_day = pd.Timestamp(as_of.date()) if as_of.hour >= 15 else pd.Timestamp(as_of.date()) - pd.Timedelta(days=1)
+            expected = sorted(set(day for day in days if report_dt < day <= complete_day))
+            if not days or days[0] > report_dt or not expected:
                 return None
-
-            return (latest_close - buy_price) / buy_price * 100
+            previous = normalized_df.sort_values('trade_date').set_index('trade_date').close.shift(1)
+            future_data = future_data.sort_values('trade_date')
+            future_data['pre_close'] = future_data.trade_date.map(previous)
+            if future_data.trade_date.tolist() != expected:
+                return None
+            bars = future_data.to_dict(orient='records')
+            if not all(_valid_bar(bar) for bar in bars) or entry_untradeable(bars):
+                return None
+            first, last = bars[0], bars[-1]
+            volume = last.get('vol', last.get('volume'))
+            unresolved = (last['high'] == last['low'] and last['open'] < last['pre_close']) or (
+                volume is None or not math.isfinite(float(volume)) or float(volume) <= 0)
+            return {'buy_open': first['open'], 'last_close': last['close'], 'days': len(bars),
+                    'entry_date': expected[0].strftime('%Y-%m-%d'), 'exit_date': expected[-1].strftime('%Y-%m-%d'),
+                    'ret': (last['close'] / first['open'] - 1) * 100,
+                    'execution_status': 'exit_unresolved' if unresolved else 'daily_bar_fill_unverified'}
         except Exception:
             return None
+
+    def _calculate_post_selection_return(self, stock_code: str, report_date: str) -> Optional[float]:
+        mark = self._post_selection_mark(stock_code, report_date, datetime.now())
+        return mark['ret'] if mark is not None else None
 
     def _collect_recent_repeat_entries(
         self,
@@ -997,7 +1002,7 @@ class OpportunityReportGenerator:
             parts.append(
                 f"{entry.get('report_date', '未知日期')}"
                 f"(第{entry.get('rank', '—')}名/{float(entry.get('score', 0) or 0):.2f}分，"
-                f"入选后买入涨幅{return_text})"
+                f"入选后估值变化{return_text})"
             )
 
         if window_days is None:
@@ -1029,42 +1034,16 @@ class OpportunityReportGenerator:
         freshness_floor = (report_dt - timedelta(days=20)).strftime('%Y%m%d')
 
         try:
-            from data.cache.data_cache import get_trade_calendar
+            from data_store.backtest_recommendation_repo import decision_calendar
 
-            trade_days = sorted(str(day) for day in get_trade_calendar() if str(day) <= base_str)
+            trade_days = sorted(str(day).replace('-', '') for day in decision_calendar()
+                                if str(day).replace('-', '') <= base_str)
             if trade_days and trade_days[-1] >= freshness_floor:
                 return trade_days
         except Exception:
             pass
 
-        try:
-            import tushare as ts
-
-            token = load_tushare_token()
-            if token:
-                pro = ts.pro_api(token)
-                start_str = (report_dt - timedelta(days=lookback_days)).strftime('%Y%m%d')
-                cal_df = pro.trade_cal(
-                    exchange='SSE',
-                    start_date=start_str,
-                    end_date=base_str,
-                    fields='cal_date,is_open'
-                )
-                if cal_df is not None and not cal_df.empty:
-                    cal_df = cal_df[cal_df['is_open'] == 1].copy()
-                    if not cal_df.empty:
-                        return sorted(cal_df['cal_date'].astype(str).tolist())
-        except Exception:
-            pass
-
-        trade_days = []
-        current = report_dt
-        floor_dt = report_dt - timedelta(days=lookback_days)
-        while current >= floor_dt:
-            if current.weekday() < 5:
-                trade_days.append(current.strftime('%Y%m%d'))
-            current -= timedelta(days=1)
-        return sorted(trade_days)
+        return []
 
     def _compute_backtest_report_cutoff(self, report_dt: datetime, reserve_trade_days: int = 10) -> Optional[datetime]:
         trade_days = self._load_trade_days_until(report_dt)
@@ -1101,10 +1080,14 @@ class OpportunityReportGenerator:
         # 在开发环境里指向早已停更的仓库副本,历史回测表因此消失/陈旧。
         from data_store import backtest_recommendation_repo as _btr
         _btr.seed_from_legacy_csv_if_empty()
-        bt_with_returns = _btr.load_df()
+        bt_with_returns = _btr.load_decisions_df()
         if bt_with_returns is None or len(bt_with_returns) == 0:
             return None, _score_col, None, None
         bt_with_returns['_bt_score'] = _pd.to_numeric(bt_with_returns.get('score'), errors='coerce')
+        for horizon in (1, 3, 5, 10):
+            column = f'return_{horizon}d'
+            bt_with_returns[column] = _pd.to_numeric(bt_with_returns[column], errors='coerce').replace(
+                [float('inf'), float('-inf')], float('nan'))
 
         cutoff_dt = self._compute_backtest_report_cutoff(current_report_dt, reserve_trade_days=reserve_trade_days)
         anchor_dt = cutoff_dt or current_report_dt
@@ -1210,7 +1193,7 @@ class OpportunityReportGenerator:
         return lines
 
     def _build_yesterday_recap(self, current_report_dt: datetime) -> List[str]:
-        """读取上一份报告的 Top10，计算其推荐股票"昨日开盘买入"截至现在的实际涨跌。
+        """读取上一份报告的 Top10，展示严格复权口径的收盘估值及覆盖。
 
         返回若干 markdown 行；找不到上一份报告或数据不足时返回 []。
         """
@@ -1244,35 +1227,6 @@ class OpportunityReportGenerator:
                 return []
             top10 = stocks[:10]
 
-            # 取 Tushare 日线，取上一报告日"次个交易日"开盘价 → 最新可用收盘价
-            try:
-                import tushare as _ts
-                _token = load_tushare_token()
-                if not _token:
-                    return []
-                _ts.set_token(_token)
-                pro = _ts.pro_api()
-            except Exception:
-                return []
-
-            try:
-                cal = pro.trade_cal(
-                    exchange='SSE',
-                    start_date=prev_date_str,
-                    end_date=current_report_dt.strftime('%Y%m%d'),
-                    is_open='1',
-                )
-                tdays = sorted(cal['cal_date'].tolist())
-            except Exception:
-                return []
-            if len(tdays) < 1:
-                return []
-            future = [t for t in tdays if t > prev_date_str]
-            if not future:
-                return []
-            buy_day = future[0]
-            latest_day = tdays[-1]
-
             rows_data = []
             wins = 0
             losses = 0
@@ -1281,25 +1235,10 @@ class OpportunityReportGenerator:
                 code = str(s.get('code') or '').zfill(6)
                 if not code or len(code) != 6:
                     continue
-                ts_code = f"{code}.SH" if code.startswith(('6', '9')) else f"{code}.SZ"
-                try:
-                    df = pro.daily(
-                        ts_code=ts_code,
-                        start_date=buy_day,
-                        end_date=latest_day,
-                    )
-                except Exception:
+                mark = self._post_selection_mark(code, prev_date_iso, current_report_dt)
+                if mark is None:
                     continue
-                if df is None or len(df) == 0:
-                    continue
-                df = df.sort_values('trade_date').reset_index(drop=True)
-                if df.iloc[0]['trade_date'] != buy_day:
-                    continue
-                buy_open = float(df.iloc[0]['open'])
-                last_close = float(df.iloc[-1]['close'])
-                if buy_open <= 0:
-                    continue
-                ret = (last_close - buy_open) / buy_open * 100
+                ret = mark['ret']
                 total_ret += ret
                 if ret > 0:
                     wins += 1
@@ -1310,14 +1249,12 @@ class OpportunityReportGenerator:
                     'code': code,
                     'name': s.get('name') or '',
                     'score': s.get('score'),
-                    'buy_open': buy_open,
-                    'last_close': last_close,
-                    'ret': ret,
-                    'days': len(df),
+                    **mark,
                 })
 
             if not rows_data:
-                return []
+                return ['\n## 📅 上一报告估值复盘',
+                        f'\n上一报告 {prev_date_iso}；可验证估值 0/{len(top10)} 条。价格来源、完整交易路径或入场条件不足，暂不展示收益。']
 
             n = len(rows_data)
             avg_ret = total_ret / n
@@ -1325,15 +1262,16 @@ class OpportunityReportGenerator:
             tag = '✅' if avg_ret > 0 else ('🟡' if avg_ret > -1 else '❌')
 
             lines = []
-            lines.append("\n## 📅 昨日选股复盘")
+            lines.append("\n## 📅 上一报告估值复盘")
             lines.append(
                 f"\n> **上一份报告**: ({prev_date_iso}) | "
-                f"**买入日**: {buy_day[:4]}-{buy_day[4:6]}-{buy_day[6:8]} 开盘 → "
-                f"**截至**: {latest_day[:4]}-{latest_day[4:6]}-{latest_day[6:8]} 收盘 | "
-                f"{tag} **平均收益 {avg_ret:+.2f}%** | 胜率 {wr:.1f}% ({wins}赚 / {losses}亏 / {n - wins - losses}平)"
+                f"**参考入场日**: {rows_data[0]['entry_date']} 开盘 → "
+                f"**截至**: {rows_data[0]['exit_date']} 收盘 | "
+                f"{tag} **平均估值变化 {avg_ret:+.2f}%** | 正收益占比 {wr:.1f}% | 覆盖 {n}/{len(top10)} 条。"
+                f"退出受阻 {sum(r['execution_status'] == 'exit_unresolved' for r in rows_data)} 条；日线不能验证实际成交。"
             )
             lines.append('<table border="1" cellpadding="5" cellspacing="0" style="border-collapse: collapse; width: 100%; font-size: 13px;">')
-            lines.append('<thead><tr><th>原排名</th><th>代码</th><th>股票</th><th>原评分</th><th>买入价</th><th>最新价</th><th>持有N日</th><th>累计涨跌</th></tr></thead>')
+            lines.append('<thead><tr><th>原排名</th><th>代码</th><th>股票</th><th>原评分</th><th>参考开盘价</th><th>收盘估值</th><th>观察N日</th><th>估值变化</th></tr></thead>')
             lines.append('<tbody>')
             rows_data.sort(key=lambda x: -x['ret'])
             for r in rows_data:
@@ -1435,7 +1373,7 @@ class OpportunityReportGenerator:
                 'macd_axis_golden_cross': '轴心MACD金叉', 'six_dimension_resonance': '六维共振',
                 'statistical_quantitative': '统计量化', 'super_profit_limit_up': '超额涨停',
                 'turtle_trading_system': '海龟交易', 'atr_momentum': 'ATR动量', 'cta_trend_strategy': 'CTA趋势',
-                'machine_learning_rf': '机器学习RF', 'multi_factor_alpha': '多因子Alpha',
+                'machine_learning_rf': '多因子模型', 'multi_factor_alpha': '多因子Alpha',
                 'pairs_trading_arbitrage': '配对交易套利', 'hft_microstructure': '高频微结构',
                 'ichimoku_cloud': '一目均衡云', 'bollinger_squeeze': '布林收敛', 'rsi_divergence': 'RSI背离',
                 'stochastic_momentum': '随机动量', 'volume_price_trend': '量价趋势', 'parabolic_sar': '抛物转向SAR',
@@ -1681,71 +1619,23 @@ class OpportunityReportGenerator:
                     _vals = [_m[str(_d)[:10]] for _d in _dates if str(_d)[:10] in _m]
                     return (sum(_vals) / len(_vals)) if _vals else None
 
-                # 自动补充缺失的收益数据
-                if bt_with_returns is not None and len(bt_with_returns) >= 10:
-                    _missing_mask = bt_with_returns['return_10d'].isna() & bt_with_returns['return_5d'].notna()
-                    _missing_count = _missing_mask.sum()
-                    if _missing_count > 0:
-                        try:
-                            _token = load_tushare_token()
-                            if _token:
-                                import tushare as _ts
-                                _ts.set_token(_token)
-                                _pro = _ts.pro_api()
-                                _filled = 0
-                                _filled_idx = []
-                                for _idx in bt_with_returns[_missing_mask].index:
-                                    try:
-                                        _code = str(int(bt_with_returns.at[_idx, 'code'])).zfill(6)
-                                        _rd = str(bt_with_returns.at[_idx, 'report_date']).replace('-', '')
-                                        _ts_code = f"{_code}.SH" if _code.startswith(('6', '9')) else f"{_code}.SZ"
-                                        _price_df = _pro.daily(
-                                            ts_code=_ts_code,
-                                            start_date=_rd,
-                                            end_date=current_report_dt.strftime('%Y%m%d')
-                                        )
-                                        if _price_df is not None and len(_price_df) > 0:
-                                            _price_df = _price_df.sort_values('trade_date').reset_index(drop=True)
-                                            _buy_idx = None
-                                            for _i, _d in enumerate(_price_df['trade_date'].tolist()):
-                                                if _d > _rd:
-                                                    _buy_idx = _i
-                                                    break
-                                            if _buy_idx is not None and _buy_idx + 10 <= len(_price_df):
-                                                _bp = _price_df.iloc[_buy_idx]['open']
-                                                if _bp > 0:
-                                                    _p10 = _price_df.iloc[_buy_idx + 9]['close']
-                                                    bt_with_returns.at[_idx, 'return_10d'] = (_p10 - _bp) / _bp * 100
-                                                    _filled += 1
-                                                    _filled_idx.append(_idx)
-                                                    # 同时补充5d如果也缺失
-                                                    if _pd.isna(bt_with_returns.at[_idx, 'return_5d']) and _buy_idx + 5 <= len(_price_df):
-                                                        _p5 = _price_df.iloc[_buy_idx + 4]['close']
-                                                        bt_with_returns.at[_idx, 'return_5d'] = (_p5 - _bp) / _bp * 100
-                                    except Exception:
-                                        pass
-                                if _filled > 0:
-                                    logger.info(f"自动补充了 {_filled}/{_missing_count} 条缺失的10日收益数据")
-                                    # 回写 SQLite:让「报告与健康」页与报告看到同一份收益数据
-                                    try:
-                                        from data_store import backtest_recommendation_repo as _btr_fill
-                                        _btr_fill.upsert_rows(
-                                            bt_with_returns.loc[_filled_idx].to_dict(orient='records'))
-                                        logger.info(f"已将 {_filled} 条补充收益回写 backtest_recommendation 表")
-                                    except Exception as _persist_err:
-                                        logger.debug(f"补充收益回写失败: {_persist_err}")
-                        except Exception as _fill_err:
-                            logger.debug(f"自动补充收益数据失败: {_fill_err}")
-
                 if bt_with_returns is not None and len(bt_with_returns) >= 10:
                     lines.append("\n> **备注**: 每月第一个交易日将根据前一个月量化选股结果进行AI自我回测及算法优化，如有需求意见也可在留言中反馈，如有AI相关业务落地咨询的可私聊博主。\n")
-                    lines.append("\n### 历史回测表现（基于已验证数据）")
+                    lines.append("\n### 历史回测表现（周期估值统计）")
+                    _strict_audit = ('return_audit_status' in bt_with_returns and
+                                     bt_with_returns.return_audit_status.ne('legacy_unverified').any())
+                    _price_label = '已发布审计版：仅使用已验证复权口径的估值变化' if _strict_audit else '历史存档：价格复权口径尚未验证'
+                    _available5 = int(bt_with_returns.return_5d.notna().sum())
+                    _available10 = int(bt_with_returns.return_10d.notna().sum())
+                    lines.append(f"\n**价格与覆盖**: {_price_label}；5日 {_available5}/{len(bt_with_returns)} 条、"
+                                 f"10日 {_available10}/{len(bt_with_returns)} 条有值。缺失结果不视为零收益，"
+                                 "停牌和封板退出不视为已成交；日线无法验证实际成交。生成报告不自动补数或改写历史。\n")
                     if _cutoff_dt is not None:
                         lines.append(
                             f"\n**统计窗口**: {_window_start_dt.strftime('%Y-%m-%d')} ~ {_cutoff_dt.strftime('%Y-%m-%d')}"
                             f"（先预留最近10个交易日，再向前回看1个月）\n"
                         )
-                    lines.append("\n**样本口径**: 历史每日Top10推荐（不是全量候选池），因此高分样本占比会明显更高。\n**交易规则**: 报告次日开盘价买入，第5个交易日收盘价卖出。\n**年化口径**: 同一报告日的多只推荐视为等权组合取均值，跨报告日按几何复利链乘，再折算 252/5≈50.4 次/年；与桌面「报告与健康」页滚动年化同一实现。相邻报告日的5日持仓有重叠，故年化仅为估算。\n**分档口径**: 与桌面「报告与健康」页一致（S≥85 / A 78-85 / B 70-78 / C<70）；健康页「报告同口径」表可与本表直接对数。")
+                    lines.append("\n**样本口径**: 下一入场日相同的历史Top10报告只保留最后完整报告，先选择报告再检查结果覆盖；高分样本占比会明显更高。\n**估值规则**: 以报告后首个交易日开盘价为参考，第5个交易日收盘价估值；不是已实现成交收益。\n**年化口径**: 同一报告日的多只推荐取均值，按可观察样本数加权几何均值，再折算 252/5≈50.4 次/年；与桌面「报告与健康」页滚动年化同一实现。相邻报告日的5日持仓有重叠，此指标不是资金曲线CAGR。\n**分档口径**: 与桌面「报告与健康」页一致（S≥85 / A 78-85 / B 70-78 / C<70）；健康页「报告同口径」表可与本表直接对数。")
                     lines.append('<table border="1" cellpadding="5" cellspacing="0" style="border-collapse: collapse; width: 100%; font-size: 13px;">')
                     lines.append('<thead><tr><th>评分区间</th><th>数量</th><th>5日均收益</th><th>5日超额(vs上证)</th><th>5日胜率</th><th>10日均收益</th><th>盈亏比</th><th>年化估算</th></tr></thead>')
                     lines.append('<tbody>')
@@ -1789,7 +1679,7 @@ class OpportunityReportGenerator:
                         _ann80 = backtest_annualized_return(_above80)
                         _ann80_str = f" | 年化估算: {_ann80:+.1f}%" if _ann80 is not None else ""
                         lines.append(f"\n**核心统计(S+A, 评分≥78)**: {len(_above80)}条 | "
-                                    f"已验证{len(_r5_80)}条 | "
+                                    f"有估值{len(_r5_80)}条 | "
                                     f"5日胜率: {(_r5_80 > 0).mean()*100:.1f}% | "
                                     f"5日均收益: {_r5_80.mean():+.2f}%"
                                     f"{_ann80_str}")
@@ -1802,11 +1692,11 @@ class OpportunityReportGenerator:
                     _date_max = bt_with_returns['report_date'].max()
                     if len(total_r5) > 0:
                         _pending = _total_rows - _verified_rows
-                        _pending_str = f"(其中{_pending}条待验证)" if _pending > 0 else ""
+                        _pending_str = f"(其中{_pending}条缺失或未验证)" if _pending > 0 else ""
                         _ann_total = backtest_annualized_return(bt_with_returns)
                         _ann_total_str = f" | 年化估算: {_ann_total:+.1f}%" if _ann_total is not None else ""
                         lines.append(f"\n**全样本**: {_total_rows}条{_pending_str} | "
-                                    f"已验证{_verified_rows}条 | "
+                                    f"有估值{_verified_rows}条 | "
                                     f"5日均收益: {total_r5.mean():+.2f}% | "
                                     f"5日胜率: {(total_r5 > 0).mean()*100:.1f}%"
                                     f"{_ann_total_str} | "
@@ -4034,7 +3924,7 @@ class OpportunityReportGenerator:
                 'turtle_trading_system': '海龟交易',
                 'atr_momentum': 'ATR动量',
                 'cta_trend_strategy': 'CTA趋势',
-                'machine_learning_rf': '机器学习RF',
+                'machine_learning_rf': '多因子模型',
                 'multi_factor_alpha': '多因子Alpha',
                 'pairs_trading_arbitrage': '配对交易套利',
                 'hft_microstructure': '高频微结构',
@@ -4996,7 +4886,7 @@ class OpportunityReportGenerator:
                 'turtle_trading_system': '海龟交易',
                 'atr_momentum': 'ATR动量',
                 'cta_trend_strategy': 'CTA趋势',
-                'machine_learning_rf': '机器学习RF',
+                'machine_learning_rf': '多因子模型',
                 'multi_factor_alpha': '多因子Alpha',
                 'pairs_trading_arbitrage': '配对交易套利',
                 'hft_microstructure': '高频微结构',

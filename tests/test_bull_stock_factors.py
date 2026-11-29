@@ -347,6 +347,34 @@ def test_features_never_look_ahead(market):
         np.testing.assert_array_equal(np.asarray(a[key]), np.asarray(b[key]), err_msg=key)
 
 
+def test_flow_factors_use_only_paired_observations():
+    panel = _panel({"600000.SH": [-1.2, 0.8] * 30})
+    panel.net[:, 0] = -panel.pct[:, 0] * panel.amt[:, 0] / 100.0
+    panel.net[-1, 0] = np.nan
+    panel.amt[-2, 0] = np.nan
+    # 修复过的价格仍算有效交易,但没有资金的日子不参加资金相关性。
+    panel.traded = np.ones_like(panel.pct, dtype=bool)
+    out = bf.compute_features(panel)
+    assert out["frc60"][0] == pytest.approx(-1.0)
+    assert out["dip60"][0] == pytest.approx(1.2)
+
+
+def test_missing_flow_cannot_fabricate_a_neutral_factor():
+    panel = _panel({"600000.SH": [-1.2, 0.8] * 30})
+    panel.net[:, 0] = np.nan
+    out = bf.compute_features(panel)
+    assert np.isnan(out["dip60"][0])
+    assert np.isnan(out["frc60"][0])
+    assert out["eligible"][0]  # 价格/流动性仍然有效;资金证据缺失
+
+
+def test_flow_correlation_requires_enough_paired_days():
+    panel = _panel({"600000.SH": [-1.2, 0.8] * 30})
+    panel.net[:, 0] = -panel.pct[:, 0] * panel.amt[:, 0] / 100.0
+    panel.net[-7:, 0] = np.nan
+    assert np.isnan(bf.compute_features(panel)["frc60"][0])
+
+
 def test_small_universe_yields_no_picks_instead_of_noisy_ranks():
     series = {f"60{i:04d}.SH": [-1.2, 0.8] * 30 for i in range(20)}
     out = bf.evaluate(_panel(series, net={code: [800.0, -800.0] * 30 + [800.0] for code in series}))

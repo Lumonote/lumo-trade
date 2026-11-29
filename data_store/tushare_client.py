@@ -69,8 +69,8 @@ def get_pro():
         try:
             import tushare as ts  # type: ignore
 
-            ts.set_token(token)
-            _pro = ts.pro_api()
+            # Pass credentials in memory; set_token writes a plaintext file in HOME.
+            _pro = ts.pro_api(token)
             return _pro
         except Exception as exc:  # noqa: BLE001
             logger.warning("tushare init failed: %s", exc)

@@ -55,85 +55,69 @@ def load_stock_pool(start_date: str, end_date: str) -> pd.DataFrame:
     """
     conn = get_conn()
 
-    # 尝试从 opportunity_item 加载
     try:
         query = """
         SELECT
-            json_extract(data, '$.code') as code,
-            json_extract(data, '$.name') as name,
-            run_date as date,
-            json_extract(data, '$.total_score') as score,
-            json_extract(data, '$.scores.quant') as quant_score,
-            json_extract(data, '$.scores.sector') as sector_score
-        FROM opportunity_item
-        WHERE run_date BETWEEN ? AND ?
+            i.code, i.name, r.run_date as date, i.total_score as score,
+            json_extract(i.scores_json, '$.quantitative') as quant_score,
+            json_extract(i.scores_json, '$.sector') as sector_score
+        FROM opportunity_item i JOIN opportunity_run r ON r.id=i.run_id
+        WHERE r.run_date BETWEEN ? AND ?
+          AND r.id=(SELECT r2.id FROM opportunity_run r2
+                    WHERE r2.run_date=r.run_date
+                    ORDER BY r2.run_at DESC,r2.id DESC LIMIT 1)
+        ORDER BY r.run_at, r.id, i.item_rank
         """
         df = pd.read_sql_query(query, conn, params=(start_date, end_date))
         if len(df) > 0:
             logger.info(f"从 opportunity_item 加载 {len(df)} 条历史记录")
-            return df
+            return df.drop_duplicates(['code', 'date'], keep='last').reset_index(drop=True)
     except Exception as e:
-        logger.warning(f"opportunity_item 表不可用: {e}")
-
-    # Fallback: 从报告文件反向解析
-    results_dir = project_root / "results"
-    pattern = "opportunity_top10_*.md"
-    report_files = sorted(results_dir.glob(pattern))
-
-    if not report_files:
-        raise ValueError(f"未找到历史报告文件: {results_dir}/{pattern}")
-
-    logger.info(f"从 {len(report_files)} 个报告文件提取股票池")
-    # 这里简化实现,实际需要解析 markdown
-    return pd.DataFrame()
+        raise ValueError(f"无法读取历史候选归档: {e}") from e
+    raise ValueError("指定日期内没有历史候选归档")
 
 
 def fetch_ohlcv_data(codes: List[str], start_date: str, end_date: str) -> pd.DataFrame:
-    """获取 OHLCV 数据 + 计算技术指标
+    """读取本地日线缓存并逐行计算指标;不联网、不补造基本面历史。
 
     Returns:
         DataFrame with columns: [code, date, open, high, low, close, volume, amount,
-                                 turnover_rate, change_5d, rsi, ...]
+                                 change_5d, rsi]。缓存没有换手率/股本历史。
     """
-    from analysis.data_collector import DataCollector
+    from data_store import ohlcv_repo
     from analysis.technical_analysis import TechnicalAnalysis
 
-    collector = DataCollector()
     all_data = []
+    warmup_start = (pd.Timestamp(start_date) - pd.Timedelta(days=90)).date().isoformat()
 
     for code in codes:
         try:
-            # 获取日线数据
-            df = collector.fetch_stock_data(
-                code=code,
-                source='auto',
-                period='daily',
-                start_date=start_date,
-                end_date=end_date
-            )
+            df = ohlcv_repo.load_dataframe(str(code).split('.')[0].zfill(6), '1d',
+                                           start=warmup_start, end=end_date)
 
             if df is None or len(df) < 20:
                 continue
 
-            # 计算技术指标
-            ta = TechnicalAnalysis(df)
-            indicators = ta.calculate_all_indicators()
-
-            # 合并
-            df_merged = df.copy()
-            df_merged['code'] = code
-            for key, val in indicators.items():
-                if isinstance(val, (int, float)):
-                    df_merged[key] = val
-
-            all_data.append(df_merged)
+            work = df.sort_values('timestamps').drop_duplicates('timestamps', keep='last').copy()
+            work['date'] = pd.to_datetime(work['timestamps']).dt.strftime('%Y-%m-%d')
+            close = pd.to_numeric(work['close'], errors='coerce')
+            work['close'] = close.where(np.isfinite(close) & (close > 0))
+            if work['close'].notna().sum() < 20:
+                continue
+            work['code'] = str(code).split('.')[0].zfill(6)
+            work['change_5d'] = (work['close'] / work['close'].shift(5) - 1) * 100
+            work['rsi'] = TechnicalAnalysis.calculate_rsi(work['close'])
+            # 指标预热使用过去缓存,输出限制在请求区间。
+            work = work[work['date'].between(start_date, end_date)]
+            if not work.empty:
+                all_data.append(work)
 
         except Exception as e:
             logger.warning(f"股票 {code} 数据获取失败: {e}")
             continue
 
     if not all_data:
-        raise ValueError("未获取到任何有效数据")
+        raise ValueError("本地日线缓存不足: 每股需至少20条有效历史收盘价及请求区间数据")
 
     result = pd.concat(all_data, ignore_index=True)
     logger.info(f"成功获取 {len(result)} 条 OHLCV 记录")
@@ -151,9 +135,14 @@ def calculate_forward_returns(df: pd.DataFrame, horizons: List[int] = [1, 3, 5, 
         添加了 return_1d, return_3d, ... 列的 DataFrame
     """
     df = df.sort_values(['code', 'date']).copy()
+    close = pd.to_numeric(df['close'], errors='coerce')
+    df['close'] = close.where(np.isfinite(close) & (close > 0))
 
     for h in horizons:
-        df[f'return_{h}d'] = df.groupby('code')['close'].pct_change(h).shift(-h) * 100
+        if isinstance(h, bool) or int(h) != h or h <= 0:
+            raise ValueError('收益周期必须是正整数')
+        future = df.groupby('code')['close'].shift(-int(h))
+        df[f'return_{h}d'] = (future / df['close'] - 1) * 100
 
     return df
 
@@ -164,46 +153,43 @@ def calculate_forward_returns(df: pd.DataFrame, horizons: List[int] = [1, 3, 5, 
 
 def compute_chip_factor(df: pd.DataFrame) -> pd.DataFrame:
     """计算筹码集中度因子"""
-    df = df.copy()
-
-    # 计算换手率 (需要流通股本数据,这里简化用成交量/总成交额估算)
-    if 'turnover_rate' not in df.columns:
-        df['turnover_rate'] = (df['volume'] / df['volume'].rolling(20).mean() * 5).fillna(5.0)
-
-    # 近5日换手率
-    df['turnover_5d'] = df.groupby('code')['turnover_rate'].rolling(5).apply(list).reset_index(0, drop=True)
-
-    # 流通股本变化 (占位,需要真实数据)
-    df['float_chg_ratio'] = 0.0
-
-    # 计算因子
-    def apply_chip(row):
-        if pd.isna(row['turnover_5d']):
-            return pd.Series({'chip_locked': None, 'turnover_stability': None})
-
-        turnover_list = row['turnover_5d'] if isinstance(row['turnover_5d'], list) else [row['turnover_rate']] * 5
-        result = compute_chip_concentration(
-            turnover_rate_recent=turnover_list,
-            float_share_chg_ratio=row['float_chg_ratio']
-        )
-        return pd.Series(result)
-
-    df[['chip_locked', 'turnover_stability']] = df.apply(apply_chip, axis=1)
+    missing = {'turnover_rate', 'float_chg_ratio'} - set(df.columns)
+    if missing:
+        raise ValueError('筹码因子缺少真实历史输入: ' + ', '.join(sorted(missing)))
+    df = df.sort_values(['code', 'date']).reset_index(drop=True).copy()
+    for column in ('turnover_rate', 'float_chg_ratio'):
+        df[column] = pd.to_numeric(df[column], errors='coerce').replace([np.inf, -np.inf], np.nan)
+    df['chip_locked'] = np.nan
+    df['turnover_stability'] = np.nan
+    for _, group in df.groupby('code', sort=False):
+        for offset in range(4, len(group)):
+            row = group.iloc[offset]
+            recent = group['turnover_rate'].iloc[offset - 4:offset + 1]
+            if recent.isna().any() or (recent < 0).any() or pd.isna(row['float_chg_ratio']):
+                continue
+            result = compute_chip_concentration(recent.tolist(), row['float_chg_ratio'])
+            for key, value in result.items():
+                df.at[row.name, key] = value
+    if df['chip_locked'].notna().sum() == 0:
+        raise ValueError('筹码因子无完整5日换手率和同期股本变化记录')
     return df
 
 
 def compute_volume_factor(df: pd.DataFrame) -> pd.DataFrame:
     """计算量价配合因子"""
-    df = df.copy()
+    df = df.sort_values(['code', 'date']).reset_index(drop=True).copy()
+    for column in ('close', 'volume'):
+        values = pd.to_numeric(df[column], errors='coerce')
+        df[column] = values.where(np.isfinite(values) & (values > 0))
 
     # 量比
     df['volume_ratio'] = df['volume'] / df.groupby('code')['volume'].transform(lambda x: x.rolling(20).mean())
 
     # 价格变化
-    df['price_chg'] = df.groupby('code')['close'].pct_change() * 100
+    df['price_chg'] = df.groupby('code')['close'].pct_change(fill_method=None) * 100
 
     # 成交量变化
-    df['volume_chg'] = df.groupby('code')['volume'].pct_change() * 100
+    df['volume_chg'] = df.groupby('code')['volume'].pct_change(fill_method=None) * 100
 
     # 近5日高量天数
     df['high_volume_days'] = df.groupby('code')['volume_ratio'].rolling(5).apply(lambda x: (x > 1.5).sum()).reset_index(0, drop=True)
@@ -213,6 +199,9 @@ def compute_volume_factor(df: pd.DataFrame) -> pd.DataFrame:
 
     # 计算因子
     def apply_volume(row):
+        required = ['volume_ratio', 'price_chg', 'volume_chg', 'avg_volume_20d', 'high_volume_days']
+        if not np.isfinite(row[required].astype(float)).all():
+            return pd.Series({'volume_quality': np.nan, 'volume_surge_risk': np.nan})
         result = compute_volume_anomaly(
             volume_ratio=row['volume_ratio'],
             price_chg=row['price_chg'],
@@ -239,7 +228,7 @@ def calculate_ic_series(df: pd.DataFrame, factor_col: str, return_col: str = 're
     ic_list = []
 
     for date in df['date'].unique():
-        subset = df[df['date'] == date].copy()
+        subset = df[df['date'] == date].replace([np.inf, -np.inf], np.nan).dropna(subset=[factor_col, return_col])
 
         if len(subset) < 10:  # 样本量太小
             continue
@@ -251,12 +240,15 @@ def calculate_ic_series(df: pd.DataFrame, factor_col: str, return_col: str = 're
             'n_stocks': len(subset)
         })
 
-    ic_df = pd.DataFrame(ic_list)
+    ic_df = pd.DataFrame(ic_list, columns=['date', 'ic', 'n_stocks'])
     return ic_df
 
 
 def summarize_ic(ic_df: pd.DataFrame) -> Dict:
     """IC 统计摘要"""
+    ic_df = ic_df.replace([np.inf, -np.inf], np.nan).dropna(subset=['ic'])
+    if len(ic_df) < 2:
+        raise ValueError('至少需要两个有效截面的IC才能验证稳定性')
     return {
         'ic_mean': ic_df['ic'].mean(),
         'ic_std': ic_df['ic'].std(),
@@ -273,6 +265,8 @@ def summarize_ic(ic_df: pd.DataFrame) -> Dict:
 def test_monotonicity(df: pd.DataFrame, factor_col: str, return_col: str = 'return_5d', n_quantiles: int = 5) -> pd.DataFrame:
     """分层回测"""
     result = backtest_factor_monotonicity(df, factor_col, return_col, n_quantiles)
+    if len(result) < 2:
+        raise ValueError('有效因子分层不足两组，无法验证单调性')
 
     # 计算单调性得分
     returns = result['mean_return'].values
@@ -323,6 +317,10 @@ def validate_factor(
     logger.info(f"\n{'='*60}")
     logger.info(f"开始验证因子: {factor_name}")
     logger.info(f"{'='*60}")
+
+    usable = df[[factor_name, return_col]].replace([np.inf, -np.inf], np.nan).dropna()
+    if len(usable) < 500:
+        raise ValueError(f'有效因子/收益配对仅{len(usable)}条，至少需要500条才能验证候选因子')
 
     # 1. IC 检验
     logger.info("1/4 计算时序 IC...")
@@ -466,12 +464,14 @@ def main():
         if any(f in factors for f in ['volume_quality', 'volume_surge_risk']):
             df = compute_volume_factor(df)
 
+        # 只评估当天真实入池的股票;不能把后来入池的股票反向扩展到全历史。
+        df = df.merge(stock_pool[['code', 'date']].drop_duplicates(), on=['code', 'date'], how='inner')
+
         # 逐因子验证
         results = {}
         for factor in factors:
             if factor not in df.columns:
-                logger.warning(f"因子 {factor} 未计算,跳过")
-                continue
+                raise ValueError(f"因子 {factor} 缺少历史输入，未计算，无法验证")
 
             result = validate_factor(factor, df, output_dir=output_dir)
             results[factor] = result
