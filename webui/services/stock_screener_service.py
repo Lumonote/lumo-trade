@@ -28,6 +28,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from analysis.screener_patterns import PATTERN_NAMES, pattern_features
+
 TECH_CAP = 300          # 技术/量化模型条件最多评估的候选数(逐股日K成本约束)
 ENRICH_CAP = 60         # 未启用日K维度时,仅回填前N只的形态/量能列(纯展示用)
 FLOW_STREAK_WINDOW = 10  # 连续净流入天数的回看窗口(交易日)
@@ -45,7 +47,7 @@ _FEATURE_MEMORY: Dict[str, tuple] = {}
 _FEATURE_MEMORY_MAX = 8000
 _DISK_CACHE = None
 _DISK_CACHE_READY = False
-_FEATURE_VERSION = 2
+_FEATURE_VERSION = 3
 
 
 def _disk_cache():
@@ -134,7 +136,7 @@ PRESET_KEYS = ("vol_burst", "break_ma20", "oversold_rebound", "new_high_n",
                "new_low_n", "vol_spike", "yang_through", "ma_bull_align",
                "ma_golden", "vol_dod", "ma_support", "ma_trend",
                "vol_shrink", "pair_bottom", "halve_double", "recent_20cm",
-               "ma_trend_combo", "first_above_ma20")
+               "ma_trend_combo", "first_above_ma20", *PATTERN_NAMES)
 
 # 预设参数默认值:用于发现候选;成交额缺失常见,默认不启用金额门槛。
 PRESET_DEFAULTS = {"vol_mult": 1.5, "ret5_min": 5.0, "amount_min": 0.0,
@@ -489,10 +491,18 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
     if len(rows) < 21:
         return None
     closes = [float(b["close"]) for b in rows]
-    opens = [float(b.get("open") or b["close"]) for b in rows]
-    highs = [float(b.get("high") or b["close"]) for b in rows]
-    lows = [float(b.get("low") or b["close"]) for b in rows]
-    vols = [float(b.get("volume") or 0.0) for b in rows]
+    def legacy_value(value, fallback):
+        # 旧指标保留缺字段回退；新增形态使用原始bars严格校验，不能据回填值命中。
+        try:
+            number = float(value)
+            return number if math.isfinite(number) and number > 0 else fallback
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+
+    opens = [legacy_value(b.get("open"), float(b["close"])) for b in rows]
+    highs = [legacy_value(b.get("high"), float(b["close"])) for b in rows]
+    lows = [legacy_value(b.get("low"), float(b["close"])) for b in rows]
+    vols = [legacy_value(b.get("volume"), 0.0) for b in rows]
     amounts = [_num(b.get("amount")) for b in rows]
 
     def ma(n: int, end: Optional[int] = None) -> Optional[float]:
@@ -596,6 +606,7 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
         pass
     return {
         "_version": _FEATURE_VERSION,
+        **pattern_features(bars),
         "bar_date": str(rows[-1].get("date") or "")[:10],
         "close_history": closes[-KLINE_BARS:],
         # —— 原有技术条件字段 ——
@@ -858,6 +869,13 @@ def _t_first_above_ma20(f, p):
     return True, "首次站上MA20"
 
 
+def _pattern_test(key):
+    def test(features, _params):
+        evidence = (features.get("pattern_evidence") or {}).get(key)
+        return (True, evidence) if features.get(key) is True and evidence else (False, "")
+    return test
+
+
 _PRESET_TESTS = {
     "vol_burst": _t_vol_burst,
     "break_ma20": _t_break_ma20,
@@ -877,6 +895,7 @@ _PRESET_TESTS = {
     "recent_20cm": _t_recent_20cm,
     "ma_trend_combo": _t_ma_trend_combo,
     "first_above_ma20": _t_first_above_ma20,
+    **{key: _pattern_test(key) for key in PATTERN_NAMES},
 }
 
 

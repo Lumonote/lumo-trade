@@ -185,3 +185,27 @@ def test_refresh_deduplicates_running_job_and_persists_requested_interval(cache)
     value=service.start_refresh(jobs,"2026-10-01","2026-10-30")
     assert value["params"] == {"start":"2026-10-01","end":"2026-10-30"}
     assert service.start_refresh(jobs,"2026-10-02","2026-10-30")["id"] == value["id"]
+
+
+def test_new_patterns_recompute_legacy_cached_tags(cache, monkeypatch):
+    bars = [{"trade_date": (dt.date(2026, 8, 1) + dt.timedelta(days=i)).strftime("%Y%m%d"),
+             "close": 10 + i * i / 2000, "open": 10 + i * i / 2000,
+             "high": 10.05 + i * i / 2000, "low": 9.95 + i * i / 2000,
+             "vol": 100, "amount": 1000} for i in range(91)]
+    end = "2026-10-30"
+    legacy = {"tags": [], "as_of": end, "status": "已计算"}
+    cache[f"pattern:600001.SH:{end}"] = legacy
+    calls = []
+
+    def records(method, **params):
+        calls.append(method)
+        return bars if method == "daily" else [
+            {"trade_date": bar["trade_date"], "adj_factor": 1} for bar in bars]
+
+    monkeypatch.setattr(service, "_records", records)
+    result = service._patterns("600001.SH", end)
+    assert calls == ["daily", "adj_factor"]
+    assert "strong_trend" in {tag["key"] for tag in result["tags"]}
+    assert cache[f"pattern:600001.SH:{end}"] == legacy
+    assert service._patterns("600001.SH", end) == result
+    assert calls == ["daily", "adj_factor"]

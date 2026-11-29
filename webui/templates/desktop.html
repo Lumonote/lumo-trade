@@ -427,6 +427,12 @@
                   <button class="scr-chip" type="button" data-preset="recent_20cm">近期20cm</button>
                   <button class="scr-chip" type="button" data-preset="ma_trend_combo">均线方向组合</button>
                   <button class="scr-chip" type="button" data-preset="first_above_ma20" title="此前5个交易日收盘均低于各日MA20，最新日K收盘站上MA20">首次站上MA20</button>
+                  <button class="scr-chip" type="button" data-preset="n_reversal" title="至少65根日K；MA60较5根前上行，近40根内形成前峰，峰前20根低点至前峰涨≥8%；峰后回调3%–20%且低点抬高，最新收盘首次突破前峰">N字反转</button>
+                  <button class="scr-chip" type="button" data-preset="volume_left_peak" title="最近10根日K内收盘上穿此前60根最高价，最近一次左峰距突破至少5根；突破量≥此前5根均量2倍且大于左峰当日量，突破后每根收盘均保持峰上">倍量过左峰</button>
+                  <button class="scr-chip" type="button" data-preset="ma_convergence" title="至少65根日K；最近3根四条均线最高值相对最低值偏离均≤3%，当前MA5&gt;MA10&gt;MA20&gt;MA60，当前间距不大于5根前">均线粘合</button>
+                  <button class="scr-chip" type="button" data-preset="box_breakout" title="此前20根日K箱幅≤15%，两个10根半段均触及箱体上下20%区域，首尾收盘漂移≤箱高一半；最新收盘突破箱顶且成交量大于此前5根均量">箱体突破</button>
+                  <button class="scr-chip" type="button" data-preset="old_duck_head" title="需完整的MA5/10上穿MA60、鸭头、回调死叉、再次金叉历史，且MA60较5根前上行；峰前涨≥8%，峰后回调3%–20%，峰后直到最新各根最低价均不破当日MA60；回调全段均量≤峰前5根均量80%；近3根MA5再金叉MA10，最新收盘&gt;MA5&gt;MA10&gt;MA60">老鸭头</button>
+                  <button class="scr-chip" type="button" data-preset="strong_trend" title="至少65根日K；最新收盘&gt;MA5&gt;MA10&gt;MA20&gt;MA60，四条均线较5日前均向上，MA5相对MA60的间距扩大">强势趋势</button>
                 </div>
                 <div class="scr-preset-params">
                   <label data-scr-presets="vol_burst" hidden title="最近5日均量 / 最近60日均量">5/60日均量 ≥ 倍<input id="scrVolMult" data-scr-param="vol_mult" type="number" step="0.1" min="0" placeholder="默认 1.5" /></label>
@@ -439,6 +445,7 @@
                   <label data-scr-presets="vol_shrink" hidden>峰值缩量 ≤ 比例<input id="scrShrinkRatio" data-scr-param="shrink_ratio" type="number" step="0.05" min="0" max="1" placeholder="默认 0.5" /></label>
                 </div>
                 <p class="panel-meta control-help">标签参数留空使用所示默认值；高级条件留空不启用，默认仅排除ST。形态标签与高级条件同时满足。</p>
+                <p class="panel-meta control-help">N字反转、倍量过左峰、均线粘合、箱体突破、老鸭头、强势趋势使用固定日K规则，悬停标签可查看判定口径，结果中的命中依据显示对应形态与数值。</p>
                 <p class="panel-meta control-help">日K量倍使用最新日K累计成交量，盘中数值会随交易推进变化，与行情软件的盘中量比口径不同。日K条件每次最多评估主力净流入靠前的300只候选，结果会显示评估范围。</p>
               </div>
 

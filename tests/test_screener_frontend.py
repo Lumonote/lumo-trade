@@ -1,9 +1,19 @@
 """运行选股页真实脚本,验证默认条件、标签作用范围、校验及空结果提示。"""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
 import pytest
+
+
+def test_screener_preset_buttons_match_backend_registry():
+    from webui.services.stock_screener_service import PRESET_KEYS
+
+    template = (Path(__file__).resolve().parents[1] / "webui/templates/desktop.html").read_text()
+    keys = re.findall(r'data-preset="([^"]+)"', template)
+    assert len(keys) == len(set(keys)) == 24
+    assert set(keys) == set(PRESET_KEYS)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="需要 Node.js 运行前端回归")
@@ -126,6 +136,36 @@ const run = () => elements.scrRunBtn.fire();
   assert.equal(elements.scrPresetMode.value, 'any');
   assert(params().every(p => p.disabled && p.value === ''));
   assert.deepEqual(requests.at(-1), requests[0]);
+
+  // ---- 六种新增技术形态:单选、组合、清空与重置走同一请求契约 ----
+  const patternNames = {n_reversal: 'N字反转', volume_left_peak: '倍量过左峰',
+    ma_convergence: '均线粘合', box_breakout: '箱体突破', old_duck_head: '老鸭头', strong_trend: '强势趋势'};
+  const patternKeys = Object.keys(patternNames);
+  assert.equal(chips.length, 24);
+  for (const key of patternKeys) {
+    assert.equal(chip(key).textContent, patternNames[key]);
+    assert(chip(key).getAttribute('title'), '新形态应展示判定口径');
+    await chip(key).fire(); await run();
+    assert.deepEqual(requests.at(-1).preset, {labels: [key], mode: 'any'});
+    assert.equal(chip(key).getAttribute('aria-pressed'), 'true');
+    assert(elements.scrApplied.textContent.includes(patternNames[key]));
+    assert(params().every(p => p.disabled), '固定规则不应启用其他标签的参数');
+    await elements.scrPresetClear.fire(); await run();
+    assert.equal(requests.at(-1).preset, undefined);
+    assert.equal(chip(key).getAttribute('aria-pressed'), 'false');
+  }
+  for (const key of patternKeys) await chip(key).fire();
+  await chip('ma_trend').fire(); await run();
+  assert.deepEqual(requests.at(-1).preset, {labels: ['ma_trend', ...patternKeys], mode: 'any'});
+  elements.scrPresetMode.value = 'all'; await elements.scrPresetMode.fire('change');
+  response = {ok: true, applied: ['preset'], base_count: 4, total_matched: 1,
+    stocks: [{code: '600000', name: '形态样本', hits: Object.values(patternNames)}]};
+  await run();
+  assert.deepEqual(requests.at(-1).preset, {labels: ['ma_trend', ...patternKeys], mode: 'all'});
+  for (const name of Object.values(patternNames)) assert(elements.scrResultTable.innerHTML.includes(name));
+  await elements.scrResetBtn.fire(); await run();
+  assert.deepEqual(requests.at(-1), requests[0]);
+  assert(chips.every(c => c.getAttribute('aria-pressed') === 'false'));
   response = {ok: true, stocks: [], partial: true, funnel: [{dimension: 'kline', before: 400, after: 0, missing: 0}]};
   await run();
   assert(elements.scrResultTable.innerHTML.includes('其余候选尚未评估'));
