@@ -16,6 +16,7 @@ hiddenimports → PYZ 字节码。build_backend.py 还会在打包后扫除残�
 from pathlib import Path
 
 import os
+import runpy
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
@@ -64,6 +65,12 @@ def _project_data_files(rel_dir, dest=None, extra_skip=()):
 # 注意：tushare_config.json 的真实 token 在打包前须由 build_backend.py 清空
 # （见 _strip_secrets_from_config），此处只负责搬运文件。
 datas = []
+# Regenerate on every spec invocation, including builds that bypass the helper.
+# Only per-file SHA-256 values and their combined fingerprint enter the bundle.
+manifest_builder = runpy.run_path(str(project_root / 'packaging/scripts/build_scoring_manifest.py'))
+scoring_manifest = manifest_builder['write_scoring_manifest'](
+    project_root, Path(workpath) / 'scoring_manifest')
+datas.append((str(scoring_manifest), '.'))
 datas += _project_data_files("webui")          # templates/ static/（.html/.js/.css/.json）
 datas += _project_data_files("analysis")       # 量化模型/规则附带的 .json/.yaml 数据
 datas += _project_data_files("config")         # 运行期配置（token 已清空）

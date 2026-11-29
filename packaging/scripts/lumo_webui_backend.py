@@ -177,6 +177,7 @@ def _run_import_check() -> int:
         return str(getattr(loaded, "__version__", "ok"))
 
     checks = [
+        ('analysis.scoring_runtime.scoring_code_hash', _scoring_code_check),
         ("numpy", lambda: __import__("numpy")),
         ("pandas", lambda: __import__("pandas")),
         ("plotly", lambda: __import__("plotly")),
@@ -212,7 +213,18 @@ def _run_import_check() -> int:
     return 1 if failed else 0
 
 
+def _scoring_code_check() -> str:
+    if not getattr(sys, 'frozen', False):
+        sys.path.insert(0, str(_resource_root()))
+    from analysis.scoring_runtime import scoring_code_hash
+    return scoring_code_hash()
+
+
 def main() -> None:
+    if '--scoring-code-check' in sys.argv:
+        # A safe packaged-artifact check: no user directories, DB or server.
+        print(_scoring_code_check())
+        return
     if "--import-check" in sys.argv:
         raise SystemExit(_run_import_check())
 

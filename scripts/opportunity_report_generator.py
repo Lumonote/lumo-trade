@@ -1395,6 +1395,8 @@ class OpportunityReportGenerator:
                         'config_hash': run_meta.get('config_hash'),
                         'candidates': run_meta.get('candidates'),
                         'analyzed': run_meta.get('analyzed'),
+                        'scored_ok': run_meta.get('scored_ok'),
+                        'scored_failed': run_meta.get('scored_failed'),
                     }
                     lines.append(f"<!-- kronos-run-meta {json.dumps(_meta_payload, ensure_ascii=False)} -->")
                     _meta_bits = [f"运行 {str(run_meta.get('run_at') or '')[:16].replace('T', ' ')}"]
@@ -1407,6 +1409,10 @@ class OpportunityReportGenerator:
                     if run_meta.get('config_hash'):
                         _meta_bits.append(f"配置 {run_meta['config_hash']}")
                     lines.append(f"> 🧾 {' · '.join(_meta_bits)}\n")
+                    if run_meta.get('scored_failed'):
+                        lines.append(
+                            f"> ⚠️ 本次有效评分 {run_meta.get('scored_ok', run_meta.get('analyzed', 0))} 只，"
+                            f"评分失败 {run_meta['scored_failed']} 只；失败结果未进入推荐及排名。\n")
                 except Exception as _me:
                     logger.debug(f"运行元信息写入失败: {_me}")
 
