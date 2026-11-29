@@ -146,7 +146,8 @@ def _members(code, start, end, boards):
 
 def _patterns(code, end, sector=False):
     try:
-        key = f"pattern:{code}:{end}"
+        # 新增六种形态后重算标签，保留已有日线、板块成分与区间快照。
+        key = f"pattern:v2:{code}:{end}"
         cached = _read(key)
         if cached:
             return cached
