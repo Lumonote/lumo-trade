@@ -72,6 +72,7 @@ from webui.services.pattern_search_service import PatternSearchService
 from webui.services.stock_suite_service import STOCK_SUITE_SERVICE
 from webui.services.trading_client_service import TradingClientService
 from webui.services.watchlist_service import WatchlistService
+from webui.services.stock_journal_service import StockJournalService
 from webui.services.capital_rankings_service import CapitalRankingsService
 from webui.services.paper_trading_service import PaperTradingService
 from webui.services.paper_auto_follow_service import PaperAutoFollowService
@@ -108,6 +109,9 @@ PATTERN_SEARCH_SERVICE = PatternSearchService(USER_ROOT / "data" / "pattern_fing
 TRADING_CLIENT_SERVICE = TradingClientService(PROJECT_ROOT / "config" / "trading_client_adapters.json")
 WATCHLIST_SERVICE = WatchlistService(
     USER_ROOT / "config" / "watchlist.json", legacy_paths=legacy_watchlist_paths(USER_ROOT)
+)
+STOCK_JOURNAL_SERVICE = StockJournalService(
+    USER_ROOT / "data" / "stock_journal.sqlite", watchlist_service=WATCHLIST_SERVICE
 )
 # 资金榜单(主力净流入榜+龙虎榜):注入自选服务的实时报价以叠加最新价/涨跌幅
 CAPITAL_RANKINGS_SERVICE = CapitalRankingsService(quote_provider=WATCHLIST_SERVICE.quotes)
@@ -4915,6 +4919,10 @@ DESKTOP_PAGES = {
     'watchlist': {
         'title': '自选',
         'subtitle': '自选股实时行情、快捷分析与一键管理',
+    },
+    'stock_journal': {
+        'title': '股票日记',
+        'subtitle': '记录判断，留存当时行情，让每一次复盘有据可查',
     },
     'command_center': {
         'title': '风险·机遇',

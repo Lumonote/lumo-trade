@@ -479,20 +479,26 @@ class WatchlistService:
             if not code:
                 continue
             quote_date = None
+            quote_time = None
             try:
                 from zoneinfo import ZoneInfo
                 stamp = _safe_float(row.get("f124"))
                 if stamp and stamp > 0:
-                    quote_date = datetime.datetime.fromtimestamp(stamp, ZoneInfo("Asia/Shanghai")).date().isoformat()
+                    quoted_at = datetime.datetime.fromtimestamp(stamp, ZoneInfo("Asia/Shanghai"))
+                    quote_date = quoted_at.date().isoformat()
+                    quote_time = quoted_at.isoformat(timespec="seconds")
             except (ValueError, OSError, OverflowError):
                 pass
             out[code] = {
                 "name": str(row.get("f14") or "").strip(),
                 "price": _safe_float(row.get("f2")),
-                "change_pct": round(_safe_float(row.get("f3")) or 0.0, 2),
+                "change_pct": (round(_safe_float(row.get("f3")), 2)
+                               if _safe_float(row.get("f3")) is not None else None),
                 "change_amount": _safe_float(row.get("f4")),
                 "main_net_inflow": _safe_float(row.get("f62")),
                 "quote_date": quote_date,
+                "quote_time": quote_time,
+                "source": "eastmoney",
             }
         return out
 
@@ -520,14 +526,25 @@ class WatchlistService:
             code = (fields[2] or "").strip()
             if not code:
                 continue
+            quote_time = None
+            try:
+                from zoneinfo import ZoneInfo
+                quote_time = datetime.datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(
+                    tzinfo=ZoneInfo("Asia/Shanghai")
+                ).isoformat(timespec="seconds")
+            except ValueError:
+                pass
             out[code] = {
                 "name": (fields[1] or "").strip(),
                 "price": _safe_float(fields[3]),
-                "change_pct": round(_safe_float(fields[32]) or 0.0, 2),
+                "change_pct": (round(_safe_float(fields[32]), 2)
+                               if _safe_float(fields[32]) is not None else None),
                 "change_amount": _safe_float(fields[31]),
                 "main_net_inflow": None,  # 腾讯基础行情不含主力净流入
                 "quote_date": (f"{fields[30][:4]}-{fields[30][4:6]}-{fields[30][6:8]}"
                                if len(fields[30]) >= 8 and fields[30][:8].isdigit() else None),
+                "quote_time": quote_time,
+                "source": "tencent",
             }
         return out
 
