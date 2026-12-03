@@ -1,0 +1,57 @@
+<section id="stockJournalRoot" class="sj-screen" aria-label="股票日记">
+  <div class="sj-intro">
+    <div><span class="sj-eyebrow">记录判断 · 留住依据</span><h2>给每一次判断，留下当时的证据。</h2><p>输入 @ 关联股票，自动留存行情。写下为什么，也写下什么会让你改变看法。</p></div>
+    <div class="sj-view-actions"><div class="sj-view-switch" aria-label="日记视图"><button id="sjCalendarView" type="button" aria-pressed="true">月历</button><button id="sjWritingView" type="button" aria-pressed="false">写作</button></div><button id="sjNew" type="button" class="button">＋ 写日记</button></div>
+  </div>
+  <div id="sjNotice" class="sj-notice" role="status" aria-live="polite" hidden></div>
+  <section id="sjCalendar" class="sj-calendar" aria-label="投资日记月历">
+    <header class="sj-calendar-head"><div class="sj-calendar-heading"><span class="sj-eyebrow">投资日历</span><h3 id="sjMonthLabel">月历</h3><p id="sjMonthSummary" aria-live="polite">正在读取记录…</p></div><div class="sj-calendar-controls"><button id="sjPrevMonth" type="button" aria-label="上个月">←</button><button id="sjToday" type="button">今天</button><button id="sjNextMonth" type="button" aria-label="下个月">→</button><label class="sj-sr-only" for="sjMonthPicker">跳转月份</label><input id="sjMonthPicker" type="month" aria-label="跳转月份" /></div></header>
+    <div class="sj-calendar-week" aria-hidden="true"><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span></div>
+    <div id="sjCalendarGrid" class="sj-calendar-grid" role="group" aria-label="选择记录日期"></div>
+    <footer class="sj-calendar-footer"><span><i></i> 有记录的日子</span><span>点击日期查看记录，也可以为过去补记、为未来写计划。</span></footer>
+  </section>
+  <div class="sj-day-toolbar"><div><span id="sjSelectedDay" class="sj-day-label"></span><span id="sjDayDescription" class="sj-day-description">当日记录</span></div><div class="sj-day-actions"><button id="sjAllDays" class="sj-text-button" type="button">查看全部记录</button><button id="sjWriteDay" class="button secondary" type="button">为这一天写记录</button></div></div>
+  <div id="sjWorkspace" class="sj-layout">
+    <aside class="sj-library" aria-label="日记列表">
+      <div class="sj-library-head"><h3>我的记录</h3><span id="sjCount">—</span></div>
+      <label class="sj-sr-only" for="sjSearch">搜索日记、复盘及关联股票板块</label><input id="sjSearch" type="search" placeholder="关键词：正文、股票、板块…" autocomplete="off" maxlength="100" aria-describedby="sjFilterHelp" />
+      <label class="sj-sr-only" for="sjStockFilter">按股票名称或代码片段筛选</label><input id="sjStockFilter" type="search" placeholder="股票名称 / 代码片段" autocomplete="off" maxlength="100" aria-describedby="sjFilterHelp" />
+      <label class="sj-sr-only" for="sjSectorFilter">按行业或概念板块筛选</label><input id="sjSectorFilter" type="search" placeholder="行业 / 概念板块，如 半导体" autocomplete="off" maxlength="100" aria-describedby="sjFilterHelp" />
+      <div class="sj-filter-scope"><span id="sjFilterScope">当前日期</span><button id="sjClearFilters" class="sj-text-button" type="button" hidden>清除筛选</button></div>
+      <p id="sjFilterHelp" class="sj-filter-help">名称支持部分匹配，多个关键词用空格分隔并同时匹配。股票与板块依据日记保存的快照。</p>
+      <button id="sjDraftLink" class="sj-draft-link" type="button">继续本地草稿 <span>↗</span></button>
+      <div id="sjEntries" class="sj-entries" aria-live="polite"><p class="sj-empty">正在读取日记…</p></div>
+      <button id="sjLoadMore" class="sj-text-button" type="button" hidden>加载更多记录</button>
+      <button id="sjReload" class="sj-text-button" type="button">重新读取</button>
+    </aside>
+    <article class="sj-editor" aria-label="日记编辑器">
+      <div class="sj-editor-head"><span id="sjMode" class="sj-eyebrow">新记录</span><span id="sjSaveState" role="status">草稿仅保存在此设备</span></div>
+      <form id="sjForm">
+        <label class="sj-sr-only" for="sjTitle">日记标题</label><input id="sjTitle" class="sj-title" placeholder="今天，记录一个判断" maxlength="180" autocomplete="off" />
+        <div class="sj-meta-row">
+          <label>记录日期<input id="sjJournalDate" type="date" required /></label>
+          <label>记录类型<select id="sjKind"><option value="observation">观察</option><option value="research">公司研究</option><option value="decision">投资决策</option><option value="review">交易复盘</option></select></label>
+          <label>计划复盘<input id="sjReviewOn" type="date" /></label>
+        </div>
+        <p id="sjDateNotice" class="sj-date-notice" hidden></p>
+        <div id="sjTemplateBar" class="sj-template-bar"><span>写作起点</span><button type="button" data-sj-template="observation">自由观察</button><button type="button" data-sj-template="research">公司研究</button><button type="button" data-sj-template="difference">预期差</button><button type="button" data-sj-template="review">交易复盘</button></div>
+        <div class="sj-writing">
+          <label class="sj-sr-only" for="sjBody">日记正文，输入 @ 搜索股票</label>
+          <textarea id="sjBody" placeholder="今天我关注 @…&#10;&#10;此刻的判断是什么？支持它的证据是什么？&#10;什么事实出现，会说明我错了？" aria-autocomplete="list" aria-controls="sjStockOptions" aria-expanded="false" spellcheck="false" maxlength="30000"></textarea>
+          <div id="sjMention" class="sj-mention" hidden><div class="sj-mention-head"><span id="sjMentionStatus">最近与自选</span><small>↑↓ 选择 · Enter 插入 · Esc 关闭</small></div><div id="sjStockOptions" role="listbox" aria-label="选择关联股票"></div></div>
+        </div>
+        <div class="sj-writing-foot"><button id="sjMentionButton" class="sj-text-button" type="button">@ 关联股票</button><span id="sjWordCount">0 字</span></div>
+        <details id="sjDecisionFields" class="sj-decision"><summary>把判断写得更清楚 <span>证据 / 反证 / 行动计划</span></summary><div class="sj-decision-grid">
+          <label>我的核心判断<textarea id="sjThesis" rows="2" maxlength="4000" placeholder="我相信将发生什么？"></textarea></label>
+          <label>支持判断的证据<textarea id="sjEvidence" rows="2" maxlength="4000" placeholder="事实、数据，以及与市场共识的差异"></textarea></label>
+          <label>证伪条件<textarea id="sjCounterevidence" rows="2" maxlength="4000" placeholder="出现什么事实，我就需要重新评估？"></textarea></label>
+          <label>下一步行动<textarea id="sjPlan" rows="2" maxlength="4000" placeholder="观察、验证、行动或继续等待的条件"></textarea></label>
+          <label>判断信心<select id="sjConfidence"><option value="">尚未判断</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+        </div></details>
+        <div class="sj-save-row"><p id="sjSaveHint">保存后保留原始判断；新的认识通过复盘追加。</p><button id="sjSave" class="button" type="submit">保存日记 <kbd>⌘ / Ctrl S</kbd></button><button id="sjExport" class="button secondary" type="button" hidden>导出 Markdown</button></div>
+      </form>
+      <section id="sjReviews" class="sj-reviews" aria-label="追加复盘" hidden><div class="sj-section-head"><h3>后来，我怎样看这次判断</h3><span>复盘追加 · 原文保留</span></div><div id="sjReviewList"></div><form id="sjReviewForm"><label for="sjReviewBody">新增复盘</label><textarea id="sjReviewBody" rows="4" maxlength="10000" placeholder="发生了什么？哪些来自判断、执行或运气？下一次要改变哪条规则？" required></textarea><div class="sj-meta-row"><label>决策过程<select id="sjReviewProcess"><option value="">暂不评价</option><option value="sound">过程合理</option><option value="improve">需要改进</option></select></label><label>实际结果<select id="sjReviewOutcome"><option value="">尚待观察</option><option value="expected">符合预期</option><option value="unexpected">偏离预期</option></select></label><button class="button" id="sjReviewSave" type="submit">追加复盘</button></div></form></section>
+    </article>
+    <aside class="sj-context" aria-label="记录时行情快照"><div class="sj-section-head"><h3>当时的市场</h3><span id="sjSnapshotCount">0 只股票</span></div><p class="sj-context-note">行情与指标随记录固定保存。每项数据保留自己的时点；缺失项显示未知。</p><div id="sjSnapshots"><div class="sj-context-empty"><span class="sj-at-symbol">@</span><h4>让股票带上上下文</h4><p>在正文输入 @，选择股票后，价格、板块、大盘和技术指标会出现在这里。</p><span>名称 / 代码 · 键盘即可完成</span></div></div><details class="sj-method"><summary>好的投资日记，写些什么？</summary><p>先写判断、证据与证伪条件，再记录行动。复盘时分别评价决策过程和实际结果。</p><p>模板根据公开投资方法整理，是写作辅助，并非投资人的私人日记原版。</p></details></aside>
+  </div>
+</section>

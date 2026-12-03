@@ -10,6 +10,9 @@
     <link rel="stylesheet" href="/static/lumo_operations.css?v={{ asset_v('lumo_operations.css') }}" />
     <link rel="stylesheet" href="/static/lumo_price_chart.css?v={{ asset_v('lumo_price_chart.css') }}" />
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
+    {% if active_page == 'stock_journal' %}
+    <link rel="stylesheet" href="/static/lumo_stock_journal.css?v={{ asset_v('lumo_stock_journal.css') }}" />
+    {% endif %}
     {% if active_page == 'market_health' %}
     <link rel="stylesheet" href="/static/lumo_market_health.css?v={{ asset_v('lumo_market_health.css') }}" />
     <link rel="stylesheet" href="/static/lumo_market_derivatives.css?v={{ asset_v('lumo_market_derivatives.css') }}" />
@@ -77,6 +80,10 @@
         </header>
 
         {# 「总览」页已并入 features 单页（见 DESKTOP_PAGE_ALIASES: overview→features） #}
+
+        {% if active_page == 'stock_journal' %}
+        {% include 'stock_journal_panel.html' %}
+        {% endif %}
 
         {% if active_page == 'market_health' %}
         {% include 'market_health_panel.html' %}
@@ -1783,6 +1790,9 @@
     <script src="/static/lumo_desktop_app.js?v={{ asset_v('lumo_desktop_app.js') }}"></script>
     <script src="/static/lumo_scoring_audit.js?v={{ asset_v('lumo_scoring_audit.js') }}"></script>
     <script src="/static/lumo_stock_workspace.js?v={{ asset_v('lumo_stock_workspace.js') }}"></script>
+    {% if active_page == 'stock_journal' %}
+    <script src="/static/lumo_stock_journal.js?v={{ asset_v('lumo_stock_journal.js') }}"></script>
+    {% endif %}
     {% if active_page == 'screener' %}
     <script src="/static/lumo_screener.js?v={{ asset_v('lumo_screener.js') }}"></script>
     {% endif %}

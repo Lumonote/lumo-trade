@@ -38,6 +38,7 @@ from webui.services import market_macro_service
 from webui.services import market_limits_service
 from webui.services import short_term_screen_service
 from webui.services.watchlist_service import WatchlistStorageError
+from webui.routes.stock_journal_routes import register_stock_journal_routes
 from data_store import quant_radar_repo, star_orbit_repo
 from analysis.market_correlation_network import (
     build_correlation_network,
@@ -2150,6 +2151,12 @@ def api_open_url(request: Request) -> Response:
     body = _request_json(request)
     result, status_code = webui_core.open_external_url(body.get("url"))
     return _json_response(result, status_code=status_code)
+
+
+register_stock_journal_routes(
+    _native_get, _native_post, _json_response, _query_value,
+    _path_param, _request_json, lambda: webui_core.STOCK_JOURNAL_SERVICE,
+)
 
 
 @app.startup_handler

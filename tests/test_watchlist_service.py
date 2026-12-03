@@ -29,6 +29,9 @@ def test_eastmoney_quote_retains_exchange_date(tmp_path, monkeypatch):
         {"f12": "000001", "f2": 10.5, "f124": timestamp}]}})
     quote = WatchlistService(tmp_path / "watch.json")._quotes_eastmoney(["000001"])["000001"]
     assert quote["quote_date"] == "2026-09-30"
+    assert quote["quote_time"] == "2026-09-30T15:00:00+08:00"
+    assert quote["source"] == "eastmoney"
+    assert quote["change_pct"] is None
 
 
 def test_tencent_quote_retains_exchange_date(tmp_path, monkeypatch):
@@ -38,6 +41,9 @@ def test_tencent_quote_retains_exchange_date(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "request_text", lambda *a, **k: 'v_sz000001="' + "~".join(fields) + '";')
     quote = WatchlistService(tmp_path / "watch.json")._quotes_tencent(["000001"])["000001"]
     assert quote["quote_date"] == "2026-09-30"
+    assert quote["quote_time"] == "2026-09-30T14:59:00+08:00"
+    assert quote["source"] == "tencent"
+    assert quote["change_pct"] is None
 
 
 def test_valid_code_still_accepts_known_segments():
