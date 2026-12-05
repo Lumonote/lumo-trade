@@ -1,11 +1,28 @@
 <section id="mhView-macro" role="tabpanel" aria-labelledby="mhTab-macro" hidden>
   <div class="mh-box mh-space mm-intro">
     <div class="mh-box-head"><div><span class="mh-eyebrow">宏观经济 / 政策 · 盈利 · 估值</span><h3>先看环境变化，再验证市场传导。</h3><p id="mmMeta">正在读取宏观研究快照…</p></div><div class="mh-actions"><button id="mmRefresh" class="button" type="button">更新宏观研究</button><button id="mmExport" class="button secondary" type="button" disabled>导出研究</button></div></div>
-    <nav id="mmNav" class="mm-nav" aria-label="宏观研究内容导航"><button type="button" data-mm-jump="mmOverview">宏观概览</button><button type="button" data-mm-jump="mmRelations">数据与股市关系</button><button type="button" data-mm-jump="mmResearch">联动研究</button><button type="button" data-mm-jump="mmValuationComparison">周期与估值</button><button type="button" data-mm-jump="mmPolicyEvents">政策事件</button><button type="button" data-mm-jump="mmScenarioPanel">情景实验</button></nav>
+    <nav id="mmNav" class="mm-nav" aria-label="宏观研究内容导航"><button type="button" data-mm-jump="mmOverview">宏观概览</button><button type="button" data-mm-jump="mmReturnCost">企业回报与资金成本</button><button type="button" data-mm-jump="mmRelations">数据与股市关系</button><button type="button" data-mm-jump="mmResearch">联动研究</button><button type="button" data-mm-jump="mmValuationComparison">周期与估值</button><button type="button" data-mm-jump="mmPolicyEvents">政策事件</button><button type="button" data-mm-jump="mmScenarioPanel">情景实验</button></nav>
     <p id="mmError" class="mh-notice mh-error" role="alert" hidden></p><p id="mmJob" class="mh-note" role="status" hidden></p>
   </div>
   <section id="mmOverview" class="mh-box mh-space mm-overview" aria-label="宏观环境概览" tabindex="-1"></section>
   <div id="mmDimensions" class="mm-dimensions mh-space"></div>
+  <section id="mmReturnCost" class="mh-box mh-space mm-return-cost" aria-labelledby="mmReturnCostTitle" tabindex="-1">
+    <div class="mh-box-head"><div><span class="mh-eyebrow">A股 / 盈利收益率 · 国债收益率</span><h3 id="mmReturnCostTitle">A股企业回报与资金成本</h3><p>以指数盈利收益率对照中国10年期国债收益率，观察利差的位置与变化。</p></div></div>
+    <div class="mm-return-controls">
+      <label for="mmReturnCostEquity">A股研究指数<select id="mmReturnCostEquity"><option value="csi300">沪深300</option><option value="shcomp">上证指数</option><option value="chinext">创业板指</option><option value="csi500">中证500</option><option value="csi1000">中证1000</option></select></label>
+      <label for="mmReturnCostRange">显示范围<select id="mmReturnCostRange"><option value="1">最近1年</option><option value="3">最近3年</option><option value="5" selected>最近5年</option><option value="all">全部已存历史</option></select></label>
+      <label for="mmReturnCostView">图表口径<select id="mmReturnCostView"><option value="yield">收益率对照 · %</option><option value="price">点位换算 · 非目标价</option></select></label>
+    </div>
+    <p id="mmReturnCostContext" class="mm-subtle" role="status">正在读取A股同日配对数据…</p>
+    <div id="mmReturnCostStats" class="mm-return-stats"></div>
+    <p id="mmReturnCostViewNote" class="mm-subtle"></p>
+    <div id="mmReturnCostPlot" class="mm-return-plot" tabindex="-1"></div>
+    <div id="mmReturnCostSpreadPlot" class="mm-return-spread"></div>
+    <p id="mmReturnCostDetail" class="mm-return-detail" aria-live="polite" aria-atomic="true"></p>
+    <div class="mm-return-events-heading"><h4>历史交叉时点</h4><p id="mmReturnCostEventCount" class="mm-subtle"></p></div>
+    <div id="mmReturnCostEvents"></div>
+    <details id="mmReturnCostMethod" class="mm-method mm-return-method"><summary>计算公式、含义与数据边界</summary><div id="mmReturnCostMethodBody"></div></details>
+  </section>
   <details id="mmWatchlistPanel" class="mh-box mh-space mm-watchlist"><summary>接下来需要确认什么 <span id="mmWatchCount"></span></summary><div id="mmWatchlist"></div></details>
   <section id="mmRelations" class="mh-box mh-space" aria-labelledby="mmRelationsTitle" tabindex="-1">
     <div class="mh-box-head"><div><span class="mh-eyebrow">经济数据 → 盈利 · 估值 · 风险偏好</span><h3 id="mmRelationsTitle">宏观数据与股市关系</h3><p>选择一个指标，对照传导逻辑、行业差异与真实历史样本。</p></div><span id="mmRelationCount" class="mm-subtle" role="status"></span></div>

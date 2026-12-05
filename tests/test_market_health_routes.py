@@ -242,18 +242,27 @@ def test_macro_native_query_refresh_and_packaged_assets(runtime, monkeypatch):
         assert coverage["total"] == coverage["fresh"] + coverage["stale"] + coverage["missing"] == len(SPECS)
         assert len(payload["sector_sensitivity"]) == 31 and payload["relationship"]["n"] > 200
         assert payload["valuation"]["available"] and payload["events"]["total"] == len(payload["events"]["rows"])
+        model = payload["return_cost"]
+        assert model["available"] and model["equity"] == payload["equity"] == "csi300"
+        assert model["as_of"] == payload["as_of"]
+        assert model["latest"]["earnings_yield"] == pytest.approx(100 / model["latest"]["pe_ttm"])
+        assert model["latest"]["spread"] == pytest.approx(model["latest"]["earnings_yield"] - model["latest"]["cn10y"])
         assert {r["key"] for r in payload["valuation_comparison"]["rows"]} == INDEXES.keys()
         assert any(r["key"] == SPREAD for r in payload["factors"])
         response = client.get("/api/market-health/macro", query_params={"factor": SPREAD, "equity": "csi500", "frequency": "monthly", "window": "60"})
         assert response.status_code == 200
         spread = response.json()
         assert spread["equity"] == "csi500" and spread["chart"]["factor_history"][-1]["value"] == pytest.approx(100 / 26.7601 - 1.65)
+        assert spread["return_cost"]["equity"] == "csi500"
+        assert spread["return_cost"]["latest"]["pe_ttm"] == pytest.approx(26.7601)
+        assert spread["return_cost"]["rows"][-1]["date"] <= spread["as_of"]
         job = client.post("/api/market-health/macro/refresh", json_data={})
         assert job.status_code == 202 and job.json()["job"]["id"] == "macro"
         page = client.get("/desktop/market_health").text
         assert 'id="mhView-macro"' in page and "宏观经济" in page
         assert 'id="mmValuationComparison"' in page and 'id="mmCandleQuery"' in page
-        for element in ("mmOverview", "mmDimensions", "mmWatchlist", "mmMetricGroup", "mmMetricStatus", "mmAppliedQuery", "mmNav"):
+        for element in ("mmOverview", "mmDimensions", "mmWatchlist", "mmMetricGroup", "mmMetricStatus", "mmAppliedQuery", "mmNav",
+                        "mmReturnCost", "mmReturnCostEquity", "mmReturnCostRange", "mmReturnCostView", "mmReturnCostPlot"):
             assert f'id="{element}"' in page
         for name in ("lumo_market_macro.js", "lumo_market_macro.css"):
             assert name in page and client.get("/static/" + name).status_code == 200

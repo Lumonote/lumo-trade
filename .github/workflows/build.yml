@@ -15,7 +15,7 @@ on:
     # 所有分支都构建：main 出正式包，其余分支出测试包。
     branches: ["**"]
     # tag 触发正式发布。glob 是否区分大小写官方没写，所以 v* / V* 都列上。
-    # 约定仍是用小写 v（v1.1.6）；V* 只是兜底，防止又出现「打了 tag 却什么
+    # 约定仍是用小写 v（如 v2.1.9）；V* 只是兜底，防止又出现「打了 tag 却什么
     # 都没发生」。注意 tag 的 glob 与 release job 的 startsWith 是两处独立判断，
     # 必须都通过才会真正发布。
     tags: ["v*", "V*"]
@@ -285,7 +285,7 @@ jobs:
   #     （git cat-file a9e6809:.github/workflows/build.yml → Not a valid object）。
   #   · 真正会拦人的是 on.push.tags 的 glob（"v*"）：它的匹配规则官方没写
   #     是否区分大小写，所以在 on.push.tags 里 v* 和 V* 都列了，双保险。
-  # 约定：打 tag 用**小写 v + 版本号**，如 v1.1.6，与 package.json 版本一致。
+  # 约定：tag 使用小写 v + 发布版本号（如 v2.1.9）；package.json 的 bundle 版本独立维护。
   release:
     name: Publish release
     needs: build

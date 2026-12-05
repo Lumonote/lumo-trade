@@ -5,7 +5,7 @@
   <p>行情 · 资金 · 量化 · 风控 · 模拟盘 · 复盘</p>
 
   <p>
-    <a href="https://github.com/Lumonote/lumo_trade/actions/workflows/build.yml"><img src="https://github.com/Lumonote/lumo_trade/actions/workflows/build.yml/badge.svg" alt="Build status"></a>
+    <a href="https://github.com/Lumonote/lumo-trade/actions/workflows/build.yml"><img src="https://github.com/Lumonote/lumo-trade/actions/workflows/build.yml/badge.svg" alt="Build status"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
     <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"></a>
     <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black" alt="Tauri 2"></a>
@@ -45,19 +45,49 @@ Lumo Trade 面向 A 股研究、量化实验和投资复盘场景。它不是自
 - **风险同屏**：机会分与市场、板块、个股、持仓四层风险一起查看，避免只看信号不看风险。
 - **可选 Kronos 预测**：集成 Kronos 金融 K 线基础模型，支持 CPU、CUDA 和 Apple MPS；预测结果用于研究，不替代规则与风控。
 
+## v2.1.9 更新（2026-12-05）
+
+- **大盘体检**：新增七维市场压力、跨市场研判、金融衍生品、广度与估值、量价日历、涨跌停研究及指标关系网络；板块深度支持持续资金、相对强度、成分扩散和轮动路径，融资风险与“谁买谁卖”保留各自的数据日期和覆盖范围。
+- **宏观与股市关系**：集中查看增长物价、货币信用、海外环境和财政执行，研究政策事件、库存周期及指数联动。“A股企业回报与资金成本”对照五个指数的盈利收益率与中国十年期国债收益率，展示利差、历史分位和可确认的穿越事件；点位参考线不作为目标价。
+- **短线大屏**：独立全屏查看板块与个股异动、涨跌停、人气攀升、大笔买卖及市场快讯，支持关联穿透、筛选、历史归档和 CSV 导出，各来源独立更新并保留真实时点。
+- **条件选股**：高级条件可折叠，提供 24 种形态标签及底部埋伏三档；新增 N字反转、倍量过左峰、均线粘合、箱体突破、老鸭头、强势趋势，结果保留命中依据并复用本地日线缓存。
+- **股票日记**：用月历记录观察与决策，输入 `@` 关联股票并留存行情、板块、大盘和技术指标快照；支持本地草稿、按文字/股票/板块组合检索、追加复盘与 Markdown 导出，正式保存后保留原文和当时快照。
+- **评分、回测与桌面打包**：修正评分权重接入、模型身份和价格/金额口径，补齐可审计输入与候选验证；修复桌面冻结环境评分归零、失败结果混入推荐及回测、收盘日期切换和历史查询问题，macOS 安装镜像改用 `hdiutil` 生成。
+
+完整变更见 [CHANGELOG](CHANGELOG.md)。发布标签为 `v2.1.9`；桌面安装包使用独立的 bundle 版本 `1.1.6`，两者不是同一套版本号。
+
 ## 核心能力
 
 | 模块 | 能力 |
 | --- | --- |
 | 市场全景 | 指数行情、全市场热力图、板块动量、实时资讯与系统健康度 |
+| 大盘体检 | 七维压力、跨市场与衍生品研判、板块深度、融资风险、参与者资金、广度估值、量价历史与涨跌停研究 |
+| 宏观研究 | 宏观简报、政策事件、库存周期、股市关系、股债利差及盈利收益率与资金成本对照 |
+| 短线大屏 | 板块/个股异动、大单监控、封板与人气榜、市场快讯及关联明细 |
 | 机会挖掘 | 热榜、热门板块、资金流向、超跌反弹、低位放量等候选源；多因子评分与报告生成 |
 | 个股工作台 | 行情、资金、筹码、基本面、概率推演、操盘风控、量化矩阵、AI 解读等分析页签 |
-| 条件选股 | 行情、主力资金、盘口、吸筹、龙虎榜、机会评分、技术形态、量化模型八维组合筛选 |
+| 条件选股 | 行情、资金、盘口、吸筹、龙虎榜、机会分、量化模型与牛股挖掘组合筛选；24 种技术形态及命中依据 |
 | 风险与机遇 | 机会 × 风险矩阵、市场/板块/个股/持仓风险分层和组合观察 |
 | 操作计划 | 自选/挖掘机会/模拟持仓共用大盘、板块、趋势与仓位门控；条件式试仓、确认加仓、锁定止损与分档退出 |
 | 资金与期指 | 主力净流入、龙虎榜、量化行为、IF/IH/IC/IM 行情、基差和席位趋势 |
 | 形态搜股 | 手绘或载入形态，检索相似股票并查看曲线对比与历史后验表现 |
 | 模拟盘与复盘 | 本地账户、模拟成交、持仓跟踪、报告库、机会历史和自动复盘 |
+| 股票日记 | 月历写作、股票关联与冻结行情快照、组合检索、追加复盘及 Markdown 导出 |
+
+### 新版功能入口
+
+启动 Web UI 后，以下路径均相对于本地服务地址（默认 `http://localhost:7070`）；桌面端可从侧栏或顶部按钮进入。
+
+| 功能 | 页面路径 | 使用说明 |
+| --- | --- | --- |
+| 大盘体检 | `/desktop/market_health` | [数据时点、更新与指标口径](docs/market_health.md) |
+| 板块深度 | `/desktop/market_health?section=sectors` | [资金持续性与成分穿透](docs/market_health.md#板块深度) |
+| 宏观经济 | `/desktop/market_health?section=macro` | [盈利收益率与资金成本模型](docs/market_return_cost_research.md) |
+| 条件选股 | `/desktop/screener` | [六项新增形态定义](docs/screener_patterns.md) |
+| 短线大屏 | `/desktop/short_term`，或右上角“短线大屏” | [自动监控、来源与历史查询](docs/short_term_screen.md) |
+| 股票日记 | `/desktop/stock_journal` | [写作、快照与复盘边界](docs/stock_journal_design.md) |
+
+大盘研究首次打开可使用随附历史基线，页面保留实际截止日；完整更新或各分区更新在后台执行，来源失败时继续显示原数据及日期。历史查询不会用今天的记录补成过去。股票日记的归属日与快照捕获时间分别保存，选择过去日期补记不会重建当时行情。
 
 ## 界面截图与功能说明
 
@@ -127,7 +157,7 @@ Tauri 2 桌面壳
 
 ### 1. 下载安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/Lumonote/lumo_trade/releases) 下载对应平台的安装包：
+前往 [GitHub Releases](https://github.com/Lumonote/lumo-trade/releases) 下载对应平台的安装包：
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
@@ -139,7 +169,7 @@ Tauri 2 桌面壳
 
 升级前请彻底退出应用，再覆盖安装。自选股独立保存在用户目录下的 `config/watchlist.json`（macOS：`~/Library/Application Support/com.lumo.trade/`；Windows：`%APPDATA%\com.lumo.trade\`），不随安装包替换。旧版目录中的清单会在新目录尚无清单时自动迁移；保存时同步生成 `watchlist.json.bak`，文件异常时从备份恢复并保留损坏文件。已有清单（包括主动删空的清单）不会被安装包或旧目录覆盖。
 
-> 只有推送 `v*` 标签（如 `v1.1.6`）才会生成 GitHub Release；平时推送到 `main` / 其他分支的产物只留在
+> 推送 `v*` / `V*` 标签才会生成 GitHub Release，约定使用小写 `v`（如 `v2.1.9`）；平时推送到 `main` / 其他分支的产物只留在
 > Actions 的 Artifacts 中，保留期分别为 14 天 / 7 天。
 
 #### macOS：安装后第一次打不开怎么办
@@ -280,6 +310,7 @@ npm run desktop:build
 跨平台构建由 [.github/workflows/build.yml](.github/workflows/build.yml) 负责：推送到任意分支产出测试包，
 推送到 `main` 产出正式包，只有推送 `v*` / `V*` 标签才会把安装包附到 GitHub Release。构建矩阵为
 macOS（arm64 + x64，`macos-latest` / `macos-15-intel`）与 Windows；Linux 因构建失败已临时下线。
+各平台构建先等待离线市场回归通过；macOS 先生成 `.app`，再由 `packaging/scripts/build_macos_dmg.sh` 制作 `.dmg`。
 
 ## 常用目录
 
@@ -302,6 +333,15 @@ tests/          Python 测试
 python -m pytest tests/ -q
 ```
 
+运行与 CI 一致的市场离线验收（前端语法、指定单测和浏览器交互）：
+
+```bash
+python -m playwright install --only-shell chromium  # 首次安装匹配的浏览器
+python scripts/check_market_regressions.py
+```
+
+该入口使用临时配置与 SQLite，不需要启动 Web UI 或采集线上行情；可传 `--suite unit` 或 `--suite browser` 分组运行。
+
 涉及评分规则、数据源或模拟盘的改动，请同时补充对应测试，并在 Pull Request 中说明数据假设、回测区间和验证结果。
 
 ## 文档
@@ -311,6 +351,12 @@ python -m pytest tests/ -q
 - [系统架构技术文档](docs/03_系统架构技术文档.md)
 - [投资机会挖掘系统文档](docs/01_投资机会挖掘系统完整文档.md)
 - [因子打分体系与回测优化](docs/04_因子打分体系与回测优化完整技术文档.md)
+- [大盘体检、宏观研究与数据口径](docs/market_health.md)
+- [盈利收益率与资金成本模型研究](docs/market_return_cost_research.md)
+- [指标关系网络](docs/market_correlation_network.md) · [涨跌停区间研究](docs/market_limits.md)
+- [条件选股新增技术形态](docs/screener_patterns.md)
+- [短线大屏](docs/short_term_screen.md) · [股票日记](docs/stock_journal_design.md)
+- [评分接入与验证边界](docs/scoring_activation_audit.md) · [桌面评分归零修复](docs/scoring_frozen_regression_20261129.md)
 - [Web UI 使用说明](webui/README.md)
 - [更新日志](CHANGELOG.md) — 版本历史与变更记录
 - [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md)

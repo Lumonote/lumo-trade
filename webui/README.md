@@ -1,6 +1,8 @@
 # Kronos Web UI
 
-Web user interface for Kronos financial prediction model, providing intuitive graphical operation interface.
+Lumo Trade 的本地投研界面，涵盖大盘研究、机会发现、个股分析、模拟盘与股票日记，并保留可选的 Kronos 模型预测控制台。
+
+当前发布版本为 `v2.1.9`（2026-12-05）；完整变更见 [CHANGELOG](../CHANGELOG.md)，安装与打包说明见 [根目录 README](../README.md)。
 
 ## ✨ Features
 
@@ -12,6 +14,11 @@ Web user interface for Kronos financial prediction model, providing intuitive gr
 - **Quant model panel**: Shows current opportunity-discovery model triggers and model heat distribution
 - **Report center**: Opens generated opportunity, batch, single-stock and major-positive-news reports
 - **Real market overview**: Displays provider-backed index quotes when available; unavailable quotes are shown explicitly
+- **大盘体检与宏观研究**：七维压力、跨市场及金融衍生品、板块深度、融资风险、参与者资金、广度估值、涨跌停、指标关系网络与宏观股市联动；保留观测时点与缺失状态。
+- **盈利收益率与资金成本**：在宏观经济页比较五个指数的盈利收益率与中国十年期国债收益率，展示利差、历史分位和确认穿越；参考线用于描述比较关系，不生成目标价。
+- **条件选股**：组合筛选、底部埋伏三档、24 种形态标签、实际命中依据及本地日线缓存。
+- **短线大屏**：全屏板块/个股异动、大笔买卖、涨跌停、人气攀升和市场快讯，支持穿透、检索和 CSV 导出。
+- **股票日记**：月历写作、`@` 股票、冻结行情快照、本地草稿、文字/股票/板块组合检索、追加复盘和 Markdown 导出。
 - **Multi-format data support**: Supports CSV, Feather and other financial data formats
 - **Smart time window**: Fixed 400+120 data point time window slider selection
 - **Real model prediction**: Integrated real Kronos model, supports multiple model sizes
@@ -59,6 +66,18 @@ After successful startup, visit http://localhost:7070
 - `http://localhost:7070/prediction`: original Kronos K-line prediction console
 - `http://localhost:7070/particles`: real-time market particle visualization
 
+v2.1.9 新增与扩展页面（更改端口时使用对应服务地址）：
+
+| 页面 | 路径 |
+| --- | --- |
+| 大盘体检 | `/desktop/market_health` |
+| 板块深度 | `/desktop/market_health?section=sectors` |
+| 融资风险 / 谁买谁卖 | `/desktop/market_health?section=financing` / `?section=participants` |
+| 宏观经济 / 广度与估值 | `/desktop/market_health?section=macro` / `?section=breadth` |
+| 条件选股 | `/desktop/screener` |
+| 短线大屏 | `/desktop/short_term`，也可使用右上角“短线大屏”按钮 |
+| 股票日记 | `/desktop/stock_journal` |
+
 ## 🖥️ Desktop Shell
 
 The desktop package now uses Tauri as the native shell and reuses the Robyn Web UI as a local backend.
@@ -71,6 +90,7 @@ npm run desktop:build
 
 The Tauri entry opens `/desktop/features`, which keeps the stock-analysis workflow on one complete page.
 The sidebar pages remain as focused shortcuts for overview, opportunities, workbench, pattern search, settings, and reports.
+大盘体检、条件选股和股票日记也有独立侧栏入口。发布 tag 使用 `v2.1.9`，桌面 bundle 版本独立维护，当前为 `1.1.6`。
 
 ## 📋 Usage Steps
 
@@ -82,6 +102,29 @@ The sidebar pages remain as focused shortcuts for overview, opportunities, workb
 4. Use **批量分析** to start the existing `analysis.batch_processor` flow for a custom stock pool.
 5. Track background progress in **任务队列** and open output files from **报告库** or **批量结果**.
 6. 使用顶部 **形态搜股** 按钮打开 Modal，「手绘形态」画一条曲线或「选股票形态」输入代码 → 点击检索 → 右侧列出近 30 日形态最相似的 Top-30 股票；点击列表项可在下方查看曲线对比图。首次使用需点击 Modal 顶部「刷新指纹库」（约 10-15 分钟），之后每日 16:30 后台自动刷新。
+
+### 大盘体检与宏观研究
+
+1. 打开“大盘体检”，先核对各指标的实际行情日、披露日、覆盖范围及缺失状态；随附历史基线可供首次查看，不代表当天行情。
+2. 使用完整更新或分区更新启动后台任务。板块深度查看持续资金与成分分布；融资风险、谁买谁卖分别查询所选日期或区间，并保留各自的数据时点。
+3. 在“宏观经济”选择研究指数、因子和窗口后应用查询；简报、政策事件、库存周期和股市联动保留各自口径。“A股企业回报与资金成本”默认沪深300，可切换五个指数及 1/3/5 年或全部历史视图。
+4. 在“广度与估值”查看参与度、趋势广度和估值分布，并通过每日数据查询核对量价历史；涨跌停分区可按区间、板块、事件和形态过滤，导出完整研究或筛选结果。
+
+更新失败会保留已有数据及原日期；历史缺口不会补零。盈利收益率与国债收益率需要同日配对，缺失会断线并中止穿越确认，历史分位不是上涨概率。详见 [大盘体检](../docs/market_health.md)、[涨跌停研究](../docs/market_limits.md) 与 [盈利收益率模型](../docs/market_return_cost_research.md)。
+
+### 条件选股与短线大屏
+
+条件选股的高级条件默认折叠，可组合维度和形态标签；新增 N字反转、倍量过左峰、均线粘合、箱体突破、老鸭头和强势趋势，结果显示对应价位、量能或事件间距。条件只描述截至最新有效日线的状态，数据不足时不制造命中。涨跌停研究复用相同标签，已有区间快照需“更新区间数据”后重算。定义见 [技术形态说明](../docs/screener_patterns.md)。
+
+短线大屏各来源独立更新，点击板块、股票、信号矩阵或盘口事件可查看来源及关联明细。今日视图仅展示有效当日记录，历史日只读已有归档；悬停或聚焦可暂停滚动，也可关闭动效。通过顶部按钮打开时，“返回”保留原页面状态。大单监控是已采集盘口异动，不是完整逐笔委托清单。详见 [短线大屏说明](../docs/short_term_screen.md)。
+
+### 股票日记
+
+1. 在月历选择日期，或通过日期输入框指定归属日，写下观察、判断及证伪条件；输入 `@` 后按代码或名称选择股票，快照异步补充，不阻塞写作。
+2. 检查行情来源与实际时间后保存。正式保存会冻结正文与已捕获快照；浏览器本地草稿只用于恢复未完成编辑，不等同已经入库。
+3. 按关键词、股票名称/代码及板块名称组合查找记录，打开原文追加复盘，或导出 Markdown。模糊搜索采用文字片段匹配，板块按保存时快照检索。
+
+选择过去日期补写或未来日期写计划，只改变日记归属日，不会重建历史行情或生成未来数据。已保存记录保存在本机 SQLite，重新打开不会被最新报价覆盖，设备之间不自动同步。详见 [股票日记设计与边界](../docs/stock_journal_design.md)。
 
 ### K-line Prediction Console
 
