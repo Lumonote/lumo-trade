@@ -11,6 +11,9 @@ from market_browser_harness import HEALTH, URL, market_page
 from analysis.market_return_cost import build_return_cost
 
 
+# 冷查询在同步离线路由中计算；断言预算与页面操作预算保持一致。
+expect.set_options(timeout=30000)
+
 MACRO = HEALTH + "/macro"
 QUERY = "**/api/market-health/macro?*"
 
@@ -105,6 +108,13 @@ with market_page() as (page, read, out):
     page.locator(f'#mmReturnCostEvents [data-mm-return-date="{dates[1]}"]').focus()
     page.keyboard.press("Enter")
     expect(page.locator("#mmReturnCostDetail")).to_contain_text(dates[1])
+    expect(page.locator("#mmReturnCostPlot")).to_be_focused()
+    for key, date in (("ArrowRight", dates[2]), ("Home", dates[0]), ("End", dates[-1])):
+        page.keyboard.press(key)
+        expect(page.locator("#mmReturnCostDetail")).to_contain_text(date)
+    for plot in ("mmReturnCostPlot", "mmReturnCostSpreadPlot"):
+        page.locator(f'#{plot} [data-mh-chart-date="{dates[2]}"]').hover()
+        expect(page.locator("#mmReturnCostDetail")).to_contain_text(dates[2])
 
     # 大屏与窄屏的控件及模型区不能撑出页面；事件表可自行横向滚动。
     for width in (1440, 768, 390):
