@@ -10,6 +10,7 @@ from analysis.market_health import number
 from analysis.market_health_fusion import iso
 from analysis.market_macro_briefing import build_briefing
 from analysis.market_macro_relations import build_macro_relations
+from analysis.market_return_cost import build_return_cost
 
 INDEXES = {"shcomp": ("000001.SH", "上证指数"), "csi300": ("000300.SH", "沪深300"),
            "chinext": ("399006.SZ", "创业板指"), "csi500": ("000905.SH", "中证500"), "csi1000": ("000852.SH", "中证1000")}
@@ -403,6 +404,9 @@ def build_research(bundle, *, equity="csi300", factor="real10y", window=252, lag
             "sector_sensitivity": sorted(sectors, key=lambda r: abs(r["rho"]) if r["rho"] is not None else -1, reverse=True),
             "valuation": valuation_decomposition(all_prices, valuations.get(equity, [])),
             "valuation_comparison": compare_valuations(spreads, sessions),
+            "return_cost": {**build_return_cost((bundle.get("equities") or {}).get(equity), valuations.get(equity),
+                                               (bundle.get("series") or {}).get("cn10y"), end, sessions=sessions),
+                            "equity": equity, "equity_name": INDEXES[equity][1]},
             "transmissions": TRANSMISSIONS,
             "chart": {"asset": (monthly(prices) if frequency == "monthly" else prices)[-window - 1:],
                       "factor": (monthly(factor_rows) if frequency == "monthly" else factor_rows)[-window * 2 - 40:],

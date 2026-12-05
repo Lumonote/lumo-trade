@@ -199,6 +199,63 @@
       ["历史样本","samples",r=>num(r.samples,0)],
     ],v.rows);
   }
+  const returnFinite=v=>typeof v==="number"&&Number.isFinite(v);
+  function returnDescription(row){
+    if(!row)return "悬停图中日期，或选择下方交叉日期查看当日观测。";
+    return `${row.date} · 盈利收益率 ${num(row.earnings_yield)}% · 中国10年国债 ${num(row.cn10y)}% · 利差 ${num(row.spread)} 个百分点 · PE TTM ${num(row.pe_ttm)} 倍 · 指数 ${num(row.price)} 点${row.paired?"":" · 当日配对不完整"}`;
+  }
+  function returnRows(model){
+    const rows=Array.isArray(model?.rows)?model.rows:[],range=$("mmReturnCostRange").value;
+    if(range==="all"||!rows.length)return rows;
+    const end=model.comparison_date||model.as_of||rows.at(-1).date,day=new Date(`${end}T00:00:00Z`);
+    if(!Number.isFinite(day.getTime()))return rows;
+    const month=day.getUTCMonth();day.setUTCFullYear(day.getUTCFullYear()-Number(range));
+    if(day.getUTCMonth()!==month)day.setUTCDate(0);
+    const start=day.toISOString().slice(0,10);
+    return rows.filter(row=>row.date>=start&&row.date<=end);
+  }
+  function returnChart(rows,events,fields,{spread=false,price=false}={}){
+    const finiteRows=rows.filter(r=>fields.some(s=>returnFinite(r[s.key])));
+    if(!finiteRows.length)return empty(price?"当前区间没有可绘制的点位。参考线需要同日正价格、正 PE TTM 和正国债收益率。":"当前区间没有有效观测，缺失数据不补零。");
+    const layout={width:960,height:spread?158:330,left:66,right:930,top:26,bottom:spread?116:282};
+    const first=Date.parse(rows[0].date),last=Date.parse(rows.at(-1).date);
+    const x=date=>first===last?(layout.left+layout.right)/2:layout.left+(Date.parse(date)-first)/(last-first)*(layout.right-layout.left);
+    const values=finiteRows.flatMap(r=>fields.map(s=>r[s.key]).filter(returnFinite));
+    const low=Math.min(...values,0),high=Math.max(...values,0),pad=(high-low)*.06||.5,lo=low-pad,hi=high+pad;
+    const y=value=>layout.bottom-(value-lo)/(hi-lo)*(layout.bottom-layout.top);
+    let svg="";
+    for(let i=0;i<4;i++){const yy=layout.top+i*(layout.bottom-layout.top)/3;svg+=`<line class="grid" x1="${layout.left}" x2="${layout.right}" y1="${yy}" y2="${yy}"/><text x="${layout.left-10}" y="${yy+4}" text-anchor="end">${num(hi-i*(hi-lo)/3,price?0:2)}</text>`;}
+    if(spread)svg+=`<line class="mm-return-zero" x1="${layout.left}" x2="${layout.right}" y1="${y(0)}" y2="${y(0)}"/>`;
+    for(const field of fields){
+      let path="",connected=false;
+      for(const row of rows){if(!returnFinite(row[field.key])){connected=false;continue;}path+=`${connected?"L":"M"}${x(row.date)},${y(row[field.key])} `;connected=true;}
+      svg+=`<path data-mm-return-series="${field.key}" d="${path}" fill="none" stroke="${field.color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+      const valid=rows.filter(row=>returnFinite(row[field.key]));
+      if(valid.length===1)svg+=`<circle cx="${x(valid[0].date)}" cy="${y(valid[0][field.key])}" r="4" fill="${field.color}"/>`;
+    }
+    const visible=new Map(rows.map(row=>[row.date,row]));
+    if(!spread)for(const event of events){const row=visible.get(event.date),key=fields[0].key;if(!row||!returnFinite(row[key]))continue;
+      svg+=`<circle class="mm-return-cross" data-mm-return-cross="${esc(event.date)}" cx="${x(event.date)}" cy="${y(row[key])}" r="7" fill="none" stroke="${event.direction==="up"?"#397b64":"#b57846"}" stroke-width="2"><title>${esc(`${event.date} · ${event.direction==="up"?"利差由负转正":"利差由正转负"}，圈选为穿越确认日观测点`)}</title></circle>`;}
+    svg+=`<text x="${layout.left}" y="${layout.height-10}" class="mh-date-tick">${esc(rows[0].date)}</text>`+(first===last?"":`<text x="${layout.right}" y="${layout.height-10}" class="mh-date-tick" text-anchor="end">${esc(rows.at(-1).date)}</text>`);
+    const points=rows.map(row=>({x:x(row.date),date:row.date,title:returnDescription(row)}));
+    return `<div class="mm-legend">${fields.map(field=>`<span><i style="background:${field.color}"></i>${esc(field.name)}</span>`).join("")}<span>${spread?"利差 · 百分点":price?"同轴 · 指数点位":"同轴 · %"}</span></div>`+chartDate.render(`mm-chart mm-return-chart${spread?" mm-return-spread-chart":""}`,spread?"A股盈利收益率与中国国债收益率之差":price?"A股指数与等收益率参考点位":"A股盈利收益率与中国10年期国债收益率",layout,svg+chartDate.hits(points,layout));
+  }
+  function renderReturnCost(){
+    const d=state.data,model=d?.return_cost;if(!$("mmReturnCost"))return;
+    $("mmReturnCostEquity").value=d?.equity||"csi300";
+    const latest=model?.latest,rows=returnRows(model),events=(model?.events||[]).filter(event=>rows.some(row=>row.date===event.date));
+    $("mmReturnCostContext").textContent=`已应用指数：${d?.equity_name||"沪深300"} · 快照日 ${model?.as_of||d?.as_of||"未取得"} · 最新配对日 ${latest?.date||model?.latest_date||"未取得"}${model?.lag_sessions>0?` · 滞后 ${model.lag_sessions} 个交易日`:""} · 已存有效配对 ${model?.observations||0} 条${rows.length?` · 显示 ${rows[0].date} 至 ${rows.at(-1).date}`:""}。`;
+    const percent=value=>returnFinite(value)?`${num(value)}%`:"—";
+    $("mmReturnCostStats").innerHTML=stat("指数盈利收益率",percent(latest?.earnings_yield),`100 ÷ PE TTM · ${latest?.date||"未取得"}`)+stat("中国10年期国债",percent(latest?.cn10y),`同日收益率 · ${latest?.date||"未取得"}`)+stat("股债收益率差",returnFinite(latest?.spread)?`${num(latest.spread)} 个百分点`:"—","盈利收益率 − 国债收益率")+stat("利差自身5年历史分位",returnFinite(latest?.spread_percentile)?`${num(latest.spread_percentile,1)}%`:"样本不足",`排除当日 · ${latest?.history_samples||0} 条历史配对 · 至少252条`);
+    const price=$("mmReturnCostView").value==="price";
+    $("mmReturnCostViewNote").textContent=price?"点位换算：等收益率参考线 =（指数点位 ÷ PE TTM）÷（国债收益率 ÷ 100）。它与收益率比较是同一个关系的换算，非目标价或独立验证；国债收益率不大于零时不计算。":"两条曲线使用同一百分比轴。圈选历史利差由负转正或由正转负的确认日；不插值推算盘中交点，不将正利差直接标为低估或买点。";
+    $("mmReturnCostPlot").innerHTML=returnChart(rows,events,price?[{key:"price",name:d?.equity_name||"指数点位",color:"#b57846"},{key:"reference_price",name:"等收益率参考线（非目标价）",color:"#397b64"}]:[{key:"earnings_yield",name:"指数盈利收益率",color:"#b57846"},{key:"cn10y",name:"中国10年期国债收益率",color:"#397b64"}],{price});
+    $("mmReturnCostSpreadPlot").innerHTML=rows.some(row=>returnFinite(row.spread))?returnChart(rows,[],[{key:"spread",name:"股债收益率差",color:"#587d85"}],{spread:true}):"";
+    $("mmReturnCostDetail").textContent=returnDescription(rows.find(row=>row.date===state.returnDate)||latest);
+    $("mmReturnCostEventCount").textContent=`当前显示区间 ${events.length} 次 · 仅记录可确认的连续有效观测`;
+    $("mmReturnCostEvents").innerHTML=events.length?table("return-cost-events",[["确认日期","date",row=>`<button type="button" class="mm-return-date" data-mm-return-date="${esc(row.date)}">${esc(row.date)}</button>`],["变化方向","direction",row=>row.direction==="up"?"利差由负转正":"利差由正转负"],["前一非零观测","previous_date"],["盈利收益率 %","earnings_yield",row=>num(row.earnings_yield)],["国债收益率 %","cn10y",row=>num(row.cn10y)],["利差（百分点）","spread",row=>num(row.spread)]],[...events].reverse()):empty(rows.some(row=>row.paired)?"当前显示区间未发生可确认的零线交叉；持续正利差或负利差也会如实保留。":"同日有效配对不足，无法确认交叉时点。");
+    $("mmReturnCostMethodBody").innerHTML=`<p>盈利收益率 = 100 ÷ PE TTM（%）；股债收益率差 = 盈利收益率 − 同日中国10年期国债收益率（百分点）。</p><p>指数盈利收益率是市场估值口径，不等于企业 ROE / ROIC；国债收益率是基准，不等于企业实际融资利率或 WACC。该利差不直接等于预期股票风险溢价。</p><p>点位参考线采用零增长、零额外风险补偿的等收益率换算，不是合理价格估计。它与收益率视图代数等价，不构成额外独立证据。参考图未公开公式，本页展示可复核的项目口径。</p><p>历史分位固定回看最新配对日前5个自然年，排除当日，至少252个有效样本，并按相等值中位秩计算；不随图表显示范围改变。不同指数分别计算。</p><p>只在连续有效交易观测中识别利差符号变化。等于零时等待下一次非零观测确认；缺失中断判断，曲线按字段断开。圈选的是确认日的真实观测点，不代表已知的盘中相等时刻。</p>`+(model?.notes||[]).map(note=>`<p>${esc(note)}</p>`).join("")+`<p>数据来源：${(model?.sources||[]).map(source=>link(source.url,source.name)).join(" · ")||"暂无可用来源记录"}</p>`;
+  }
   function candlePeriod(date,bucket){
     if(bucket==="quarter")return `${date.slice(0,4)}-Q${Math.ceil(Number(date.slice(5,7))/3)}`;
     if(bucket==="month")return date.slice(0,7);
@@ -313,7 +370,7 @@
     $("mmOverview").innerHTML=overview.overview(d);$("mmDimensions").innerHTML=overview.dimensions(d);
     $("mmDimensions").hidden=!(d.briefing?.dimensions||[]).length;
     $("mmWatchlist").innerHTML=overview.watchlist(d);$("mmWatchCount").textContent=`${(d.briefing?.watchlist||[]).length} 项`;
-    $("mmWatchlistPanel").hidden=!(d.briefing?.watchlist||[]).length;renderMetrics();renderRelations();renderAppliedQuery();
+    $("mmWatchlistPanel").hidden=!(d.briefing?.watchlist||[]).length;renderMetrics();renderRelations();renderAppliedQuery();renderReturnCost();
     $("mmInsights").innerHTML=head("当前研究线索","先看数据是否同频，再看政策是否传导到信用、需求和盈利。")+`<ul class="mm-brief">${d.insights.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`;
     const factor=d.metrics.find(m=>m.key===d.factor),asset=d.chart.asset,last=asset.at(-1)?.date,first=asset[0]?.date;
     $("mmTrend").innerHTML=head(`${d.equity_name} × ${d.factor_name}`,"双轴仅便于对照原始走势；统计使用变化量，不以曲线接近认定因果。")+lineChart([{name:d.equity_name,rows:asset},{name:`${d.factor_name} (${factor.unit})`,rows:d.chart.factor.filter(r=>(!first||r.date>=first)&&(!last||r.date<=last))}],{dual:true});
@@ -379,14 +436,16 @@
       renderJob(job);if(job?.status==="finished")load({useApplied:true});
     }catch(e){if(id===state.jobId){$("mmJob").textContent=`状态暂不可用，稍后重试：${e.message}`;state.poll=setTimeout(()=>pollStatus(id),7000);}}
   }
-  async function load({useApplied=false}={}){
+  async function load({useApplied=false,equity=null}={}){
     if(useApplied&&state.loading){state.reloadAfterQuery=true;return;}
-    const params=useApplied?overview.appliedParameters(state.data,selected()):selected();
+    const params=useApplied||equity?overview.appliedParameters(state.data,selected()):selected();
+    if(equity)params.equity=equity;
     const id=++state.id,filters=state.filters,jobId=state.jobId;state.loading=true;renderAppliedQuery();error();$("mmQueryButton").disabled=true;root.setAttribute("aria-busy","true");
+    if($("mmReturnCostEquity"))$("mmReturnCostEquity").disabled=true;
     try{const d=await api("/api/market-health/macro?"+new URLSearchParams(params));if(id!==state.id)return;
       const first=filters===state.filters?d.events:null;d.events=null;
       if(jobId!==state.jobId)d.job=state.data?.job;
-      state.data=d;render();if(jobId===state.jobId)renderJob(d.job);
+      state.data=d;if(equity)$("mmEquity").value=d.equity;render();if(jobId===state.jobId)renderJob(d.job);
       $("mmEvents").replaceChildren();$("mmEventSummary").replaceChildren();$("mmEventNote").textContent="读取事件中…";$("mmEventPages").hidden=true;
       state.tables.delete("events");loadEvents(first);
       if(!d.available){
@@ -394,7 +453,31 @@
         if(!d.job&&!state.autoFillAttempted){state.autoFillAttempted=true;$("mmRefresh").click();}
       }
     }catch(e){if(id===state.id)error(`${e.message}；已显示的研究与原日期保留。`);}
-    finally{if(id===state.id){state.loading=false;renderAppliedQuery();root.setAttribute("aria-busy","false");$("mmQueryButton").disabled=false;if(state.reloadAfterQuery){state.reloadAfterQuery=false;load({useApplied:true});}}}
+    finally{if(id===state.id){state.loading=false;renderAppliedQuery();root.setAttribute("aria-busy","false");$("mmQueryButton").disabled=false;if($("mmReturnCostEquity")){$("mmReturnCostEquity").disabled=false;$("mmReturnCostEquity").value=state.data?.equity||"csi300";}if(state.reloadAfterQuery){state.reloadAfterQuery=false;load({useApplied:true});}}}
+  }
+  if($("mmReturnCost")){
+    $("mmReturnCostEquity").addEventListener("change",()=>{state.returnDate=null;load({equity:$("mmReturnCostEquity").value});});
+    for(const id of ["mmReturnCostRange","mmReturnCostView"])$(id).addEventListener("change",()=>{state.returnDate=null;renderReturnCost();});
+    const showReturnDate=date=>{
+      const row=state.data?.return_cost?.rows?.find(r=>r.date===date);if(!row)return;
+      state.returnDate=date;$("mmReturnCostDetail").textContent=returnDescription(row);
+      for(const plot of [$("mmReturnCostPlot"),$("mmReturnCostSpreadPlot")]){
+        const mark=Array.from(plot.querySelectorAll("[data-mh-chart-date]")).find(el=>el.dataset.mhChartDate===date);
+        if(mark)mark.dispatchEvent(new Event("pointerover",{bubbles:true}));
+      }
+    };
+    $("mmReturnCostEvents").addEventListener("click",event=>{const button=event.target.closest("[data-mm-return-date]");if(!button)return;showReturnDate(button.dataset.mmReturnDate);$("mmReturnCostPlot").scrollIntoView({block:"nearest",behavior:"auto"});$("mmReturnCostPlot").focus({preventScroll:true});});
+    for(const id of ["mmReturnCostPlot","mmReturnCostSpreadPlot"]){
+      $(id).addEventListener("pointerover",event=>{const mark=event.target.closest("[data-mh-chart-date]");if(!mark)return;const row=state.data?.return_cost?.rows?.find(r=>r.date===mark.dataset.mhChartDate);if(row){state.returnDate=row.date;$("mmReturnCostDetail").textContent=returnDescription(row);}});
+    }
+    $("mmReturnCostPlot").setAttribute("tabindex","0");
+    $("mmReturnCostPlot").setAttribute("aria-label","企业回报与资金成本图表；左右方向键逐日查看");
+    $("mmReturnCostPlot").addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+      const rows=returnRows(state.data?.return_cost);if(!rows.length)return;event.preventDefault();
+      const previous=rows.findIndex(row=>row.date===state.returnDate),index=event.key==="Home"?0:event.key==="End"?rows.length-1:Math.max(0,Math.min(rows.length-1,(previous<0?rows.length-1:previous)+(event.key==="ArrowLeft"?-1:1)));
+      showReturnDate(rows[index].date);
+    });
   }
   $("mmQuery").addEventListener("submit",e=>{e.preventDefault();load();});
   $("mmEventQuery").addEventListener("submit",e=>{e.preventDefault();state.filters={category:$("mmCategory").value,keyword:$("mmKeyword").value.trim()};loadEvents();});
