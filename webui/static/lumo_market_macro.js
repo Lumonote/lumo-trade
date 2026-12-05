@@ -468,7 +468,7 @@
     };
     $("mmReturnCostEvents").addEventListener("click",event=>{const button=event.target.closest("[data-mm-return-date]");if(!button)return;showReturnDate(button.dataset.mmReturnDate);$("mmReturnCostPlot").scrollIntoView({block:"nearest",behavior:"auto"});$("mmReturnCostPlot").focus({preventScroll:true});});
     for(const id of ["mmReturnCostPlot","mmReturnCostSpreadPlot"]){
-      $(id).addEventListener("pointerover",event=>{const mark=event.target.closest("[data-mh-chart-date]");if(!mark)return;const row=state.data?.return_cost?.rows?.find(r=>r.date===mark.dataset.mhChartDate);if(row){state.returnDate=row.date;$("mmReturnCostDetail").textContent=returnDescription(row);}});
+      $(id).addEventListener("pointermove",event=>{const mark=event.target.closest("[data-mh-chart-date]");if(!mark)return;const row=state.data?.return_cost?.rows?.find(r=>r.date===mark.dataset.mhChartDate);if(row){state.returnDate=row.date;$("mmReturnCostDetail").textContent=returnDescription(row);}});
     }
     $("mmReturnCostPlot").setAttribute("tabindex","0");
     $("mmReturnCostPlot").setAttribute("aria-label","企业回报与资金成本图表；左右方向键逐日查看");
