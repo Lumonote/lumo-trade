@@ -335,3 +335,93 @@ def test_save_llm_settings_without_providers_keeps_legacy_behavior(tmp_path, mon
     assert not (user / "config" / "llm_provider_config.json").exists()
     saved = json.loads((user / "config" / "llm_config.json").read_text(encoding="utf-8"))
     assert saved["api_keys"]["DeepSeek官方"] == "sk-legacy"
+
+
+def test_settings_payload_exposes_eight_provider_presets_and_protocols(tmp_path, monkeypatch):
+    service, _ = _provider_only_service(tmp_path, monkeypatch)
+
+    llm = service.settings_payload()["llm"]
+
+    assert [preset["id"] for preset in llm["provider_presets"]] == [
+        "openai", "anthropic", "google", "deepseek", "qwen", "zhipu", "moonshot", "minimax"
+    ]
+    assert {protocol["value"] for protocol in llm["protocols"]} == {
+        "openai_chat", "openai_responses", "anthropic_messages", "gemini_interactions",
+        "gemini_generate_content", "dashscope"
+    }
+    google = next(preset for preset in llm["provider_presets"] if preset["id"] == "google")
+    assert google["protocol"] == "gemini_interactions"
+    assert google["endpoint"] == "/interactions"
+
+
+def test_save_llm_settings_normalizes_protocol_and_preserves_legacy_style(tmp_path, monkeypatch):
+    service, user = _provider_only_service(tmp_path, monkeypatch)
+
+    service.save_llm_settings({
+        "enabled_models": ["Claude/主模型"],
+        "providers": [{
+            "name": "Claude", "preset_id": "anthropic", "base_url": "https://api.example.test",
+            "protocol": "anthropic_messages", "enabled": True,
+            "models": [{"key": "主模型", "model_id": "claude-test", "endpoint": "/v1/messages"}],
+        }],
+    })
+
+    saved = json.loads((user / "config" / "llm_provider_config.json").read_text(encoding="utf-8"))
+    provider = saved["providers"]["Claude"]
+    assert provider["protocol"] == "anthropic_messages"
+    assert provider["api_style"] == "openai"
+    assert provider["preset_id"] == "anthropic"
+    assert provider["models"]["主模型"]["endpoint"] == "/v1/messages"
+
+
+def test_save_llm_settings_migrates_key_when_provider_is_renamed(tmp_path, monkeypatch):
+    service, user = _provider_only_service(tmp_path, monkeypatch)
+    user_config = user / "config" / "llm_config.json"
+    user_config.parent.mkdir(parents=True, exist_ok=True)
+    user_config.write_text(json.dumps({
+        "enabled_models": ["DeepSeek官方/DeepSeek-V4"],
+        "api_keys": {"DeepSeek官方": "sk-existing"},
+    }), encoding="utf-8")
+
+    service.save_llm_settings({
+        "enabled_models": ["DeepSeek/DeepSeek-V4"],
+        "providers": [{
+            "name": "DeepSeek", "original_name": "DeepSeek官方", "preset_id": "deepseek",
+            "base_url": "https://api.deepseek.com", "protocol": "openai_chat", "enabled": True,
+            "models": [{"key": "DeepSeek-V4", "model_id": "deepseek-chat"}],
+        }],
+    })
+
+    saved = json.loads(user_config.read_text(encoding="utf-8"))
+    assert saved["api_keys"] == {"DeepSeek": "sk-existing"}
+    assert saved["enabled_models"] == ["DeepSeek/DeepSeek-V4"]
+
+
+def test_test_llm_provider_uses_unsaved_values_without_persisting(tmp_path, monkeypatch):
+    service, user = _provider_only_service(tmp_path, monkeypatch)
+    from analysis.llm_service import LLMProviderFactory
+
+    class FakeProvider:
+        def __init__(self, name, config):
+            assert name == "Custom"
+            assert config["protocol"] == "openai_chat"
+
+        def call_api(self, prompt, model, max_tokens):
+            assert prompt == "请只回复：连接成功"
+            assert model["api_key"] == "sk-temporary"
+            assert max_tokens == 64
+            return True, "连接成功"
+
+    monkeypatch.setattr(LLMProviderFactory, "create_provider", FakeProvider)
+    result = service.test_llm_provider({
+        "provider": {
+            "name": "Custom", "base_url": "https://api.example.test", "protocol": "openai_chat",
+            "models": [{"key": "main", "model_id": "custom-model"}],
+        },
+        "api_key": "sk-temporary",
+    })
+
+    assert result["success"] is True
+    assert result["message"] == "连接成功"
+    assert not (user / "config" / "llm_config.json").exists()
+    assert not (user / "config" / "llm_provider_config.json").exists()

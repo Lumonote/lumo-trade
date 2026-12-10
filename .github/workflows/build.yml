@@ -154,6 +154,7 @@ jobs:
         env:
           KRONOS_BACKEND_BUNDLE_MODE: lite
           KRONOS_WEB_SERVER: robyn
+          KRONOS_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
       # WiX Toolset v3 的 light.exe 依赖 Windows 的 VBSCRIPT 可选功能，
       # 缺失时的报错正是「failed to run light.exe」（Tauri 官方文档明确记载）。

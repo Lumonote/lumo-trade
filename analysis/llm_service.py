@@ -201,7 +201,9 @@ class LLMProvider(ABC):
         self.config = config
         self.provider_name = provider_name
         self.base_url = config.get('base_url', '').rstrip('/')
-        self.api_style = config.get('api_style', 'openai')
+        self.protocol = normalize_llm_protocol(
+            config.get('protocol') or config.get('api_style', 'openai')
+        )
 
     @abstractmethod
     def call_api(self, prompt: str, model_config: Dict, max_tokens: int = 2000) -> Tuple[bool, str]:
@@ -212,6 +214,104 @@ class LLMProvider(ABC):
             'Authorization': f'Bearer {api_key}',
             'Content-Type': 'application/json'
         }
+
+    def _url(self, endpoint: str) -> str:
+        return f"{self.base_url}/{str(endpoint or '').lstrip('/')}"
+
+    def _openai_endpoint(self, suffix: str) -> str:
+        versioned_base = bool(re.search(r'/v\d+[a-z]*$', self.base_url, re.IGNORECASE))
+        return f"/{suffix}" if versioned_base else f"/v1/{suffix}"
+
+    def _anthropic_endpoint(self) -> str:
+        return '/messages' if re.search(r'/v1$', self.base_url, re.IGNORECASE) else '/v1/messages'
+
+    @staticmethod
+    def _timeout(model_config: Dict, provider_config: Dict) -> int | tuple:
+        timeout = model_config.get('timeout') or provider_config.get('default_timeout') or 60
+        if isinstance(timeout, list):
+            try:
+                return tuple(float(value) for value in timeout)
+            except (TypeError, ValueError):
+                return 60
+        if isinstance(timeout, str):
+            try:
+                timeout = float(timeout)
+            except ValueError:
+                return 60
+        return timeout
+
+    @staticmethod
+    def _max_output_tokens(model_config: Dict, requested: int) -> int:
+        try:
+            limit = int(model_config.get('max_tokens') or 4096)
+        except (TypeError, ValueError):
+            limit = 4096
+        return min(int(requested), max(1, limit))
+
+    def _post_json(
+        self,
+        url: str,
+        headers: Dict,
+        body: Dict,
+        model_config: Dict,
+        provider_config: Optional[Dict] = None,
+    ) -> Tuple[bool, Dict | str]:
+        """Shared bounded retry behavior for the non-legacy protocol adapters."""
+        provider_config = provider_config or self.config
+        timeout = self._timeout(model_config, provider_config)
+        try:
+            configured_retries = int(model_config.get('retry_times', 3))
+        except (TypeError, ValueError):
+            configured_retries = 3
+        attempts = max(1, min(configured_retries, 5))
+        delay = 1
+        for attempt in range(attempts):
+            try:
+                response = requests.post(url, headers=headers, json=body, timeout=timeout)
+                if response.status_code == 400:
+                    return False, f"[{self.provider_name}] API请求错误: {response.text}"
+                response.raise_for_status()
+                return True, response.json()
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+                if attempt + 1 >= attempts:
+                    return False, f"[{self.provider_name}] API调用失败（连接异常，已重试{attempts}次）: {exc}"
+            except requests.exceptions.RequestException as exc:
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if model_config.get('retry_enabled') and status and status >= 500 and attempt + 1 < attempts:
+                    pass
+                else:
+                    return False, f"[{self.provider_name}] API调用失败: {exc}"
+            except (ValueError, TypeError) as exc:
+                return False, f"[{self.provider_name}] API返回格式异常: {exc}"
+            if attempt + 1 < attempts:
+                time.sleep(delay)
+                delay = min(delay * 2, 8)
+        return False, f"[{self.provider_name}] API调用失败"
+
+
+LLM_PROTOCOL_ALIASES = {
+    'openai': 'openai_chat',
+    'openai_chat': 'openai_chat',
+    'chat_completions': 'openai_chat',
+    'openai_chat_completions': 'openai_chat',
+    'openai_compatible': 'openai_chat',
+    'openai_responses': 'openai_responses',
+    'responses': 'openai_responses',
+    'anthropic': 'anthropic_messages',
+    'claude': 'anthropic_messages',
+    'anthropic_messages': 'anthropic_messages',
+    'gemini': 'gemini_generate_content',
+    'google': 'gemini_generate_content',
+    'gemini_generate_content': 'gemini_generate_content',
+    'gemini_interactions': 'gemini_interactions',
+    'interactions': 'gemini_interactions',
+    'dashscope': 'dashscope',
+}
+
+
+def normalize_llm_protocol(value: object) -> str:
+    protocol = str(value or 'openai').strip().lower().replace('-', '_').replace(' ', '_')
+    return LLM_PROTOCOL_ALIASES.get(protocol, protocol)
 
 
 class OpenAIProvider(LLMProvider):
@@ -226,12 +326,10 @@ class OpenAIProvider(LLMProvider):
             return False, f"[{self.provider_name}] API Key 未配置"
 
         model_id = model_config.get('model_id', '')
-        endpoint = model_config.get('endpoint', '/v1/chat/completions')
-        url = f"{self.base_url}{endpoint}"
+        endpoint = model_config.get('endpoint') or self._openai_endpoint('chat/completions')
+        url = self._url(endpoint)
 
-        timeout = model_config.get('timeout', 60)
-        if isinstance(timeout, list):
-            timeout = tuple(timeout)
+        timeout = self._timeout(model_config, self.config)
 
         # 瞬时连接级错误——SSL EOF(UNEXPECTED_EOF_WHILE_READING)、连接重置、读/连超时——
         # 是网络波动而非逻辑错误。即使用户没在配置里打开 retry_enabled,也要带退避自动重试:
@@ -256,7 +354,7 @@ class OpenAIProvider(LLMProvider):
                         {"role": "system", "content": model_config.get("system_prompt") or "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
                         {"role": "user", "content": prompt}
                     ],
-                    "max_tokens": min(max_tokens, model_config.get('max_tokens', 4096)),
+                    "max_tokens": self._max_output_tokens(model_config, max_tokens),
                     "temperature": model_config.get('temperature', 0.7)
                 }
 
@@ -346,36 +444,45 @@ class DashScopeProvider(LLMProvider):
         if not api_key:
             return False, f"[{self.provider_name}] API Key 未配置"
 
+        # Earlier provider catalogs mixed native DashScope and its OpenAI-compatible
+        # endpoint under one provider. Honor the per-model request_format field.
+        if normalize_llm_protocol(model_config.get('request_format')) == 'openai_chat':
+            compatible_config = dict(self.config)
+            compatible_config['base_url'] = re.sub(
+                r'/api/v1$', '/compatible-mode/v1', self.base_url, flags=re.IGNORECASE
+            )
+            compatible_model = dict(model_config)
+            endpoint = str(compatible_model.get('endpoint') or '')
+            if not endpoint or endpoint.startswith('/services/'):
+                compatible_model['endpoint'] = '/chat/completions'
+            return OpenAIProvider(compatible_config, self.provider_name).call_api(
+                prompt, compatible_model, max_tokens
+            )
+
         model_id = model_config.get('model_id', '')
         endpoint = model_config.get('endpoint', '/services/aigc/text-generation/generation')
-        url = f"{self.base_url}{endpoint}"
+        url = self._url(endpoint)
 
-        try:
-            data = {
-                "model": model_id,
-                "input": {
-                    "messages": [
-                        {"role": "system", "content": model_config.get("system_prompt") or "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
-                        {"role": "user", "content": prompt}
-                    ]
-                },
-                "parameters": {
-                    "max_tokens": min(max_tokens, model_config.get('max_tokens', 4096)),
-                    "temperature": model_config.get('temperature', 0.7)
-                }
+        data = {
+            "model": model_id,
+            "input": {
+                "messages": [
+                    {"role": "system", "content": model_config.get("system_prompt") or "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
+                    {"role": "user", "content": prompt}
+                ]
+            },
+            "parameters": {
+                "max_tokens": self._max_output_tokens(model_config, max_tokens),
+                "temperature": model_config.get('temperature', 0.7)
             }
+        }
 
-            response = requests.post(url, headers=self._get_headers(api_key), json=data, timeout=30)
-            response.raise_for_status()
-            result = response.json()
-            return self._parse_response(result)
-
-        except requests.exceptions.Timeout:
-            return False, f"[{self.provider_name}] 请求超时"
-        except requests.exceptions.RequestException as e:
-            return False, f"[{self.provider_name}] API调用失败: {str(e)}"
-        except Exception as e:
-            return False, f"[{self.provider_name}] 未知错误: {str(e)}"
+        ok, result = self._post_json(
+            url, self._get_headers(api_key), data, model_config, self.config
+        )
+        if not ok:
+            return False, str(result)
+        return self._parse_response(result)
 
     def _parse_response(self, result: Dict) -> Tuple[bool, str]:
         output = result.get('output') or {}
@@ -399,17 +506,190 @@ class DashScopeProvider(LLMProvider):
         return False, f"[{self.provider_name}] API返回格式异常"
 
 
+class OpenAIResponsesProvider(LLMProvider):
+    """OpenAI Responses API protocol adapter."""
+
+    def call_api(self, prompt: str, model_config: Dict, max_tokens: int = 2000) -> Tuple[bool, str]:
+        api_key = model_config.get('api_key', '')
+        if not api_key:
+            return False, f"[{self.provider_name}] API Key 未配置"
+        model_id = model_config.get('model_id', '')
+        if not model_id:
+            return False, f"[{self.provider_name}] 模型 ID 未配置"
+        endpoint = model_config.get('endpoint') or self._openai_endpoint('responses')
+        body = {
+            'model': model_id,
+            'input': prompt,
+            'max_output_tokens': self._max_output_tokens(model_config, max_tokens),
+        }
+        system_prompt = model_config.get('system_prompt')
+        if system_prompt:
+            body['instructions'] = system_prompt
+        ok, result = self._post_json(
+            self._url(endpoint), self._get_headers(api_key), body, model_config
+        )
+        if not ok:
+            return False, str(result)
+        return self._parse_response(result)
+
+    def _parse_response(self, result: Dict) -> Tuple[bool, str]:
+        text = result.get('output_text')
+        if isinstance(text, str) and text.strip():
+            return True, text.strip()
+        parts = []
+        for item in result.get('output') or []:
+            if not isinstance(item, dict):
+                continue
+            for content in item.get('content') or []:
+                if isinstance(content, dict) and content.get('type') in {'output_text', 'text'}:
+                    if isinstance(content.get('text'), str):
+                        parts.append(content['text'])
+        combined = ''.join(parts).strip()
+        return (True, combined) if combined else (False, f"[{self.provider_name}] API返回格式异常")
+
+
+class AnthropicMessagesProvider(LLMProvider):
+    """Anthropic Messages API protocol adapter."""
+
+    def call_api(self, prompt: str, model_config: Dict, max_tokens: int = 2000) -> Tuple[bool, str]:
+        api_key = model_config.get('api_key', '')
+        if not api_key:
+            return False, f"[{self.provider_name}] API Key 未配置"
+        model_id = model_config.get('model_id', '')
+        if not model_id:
+            return False, f"[{self.provider_name}] 模型 ID 未配置"
+        body = {
+            'model': model_id,
+            'max_tokens': self._max_output_tokens(model_config, max_tokens),
+            'messages': [{'role': 'user', 'content': prompt}],
+        }
+        system_prompt = model_config.get('system_prompt')
+        if system_prompt:
+            body['system'] = system_prompt
+        headers = {
+            'x-api-key': api_key,
+            'anthropic-version': str(model_config.get('anthropic_version') or '2023-06-01'),
+            'Content-Type': 'application/json',
+        }
+        endpoint = model_config.get('endpoint') or self._anthropic_endpoint()
+        ok, result = self._post_json(self._url(endpoint), headers, body, model_config)
+        if not ok:
+            return False, str(result)
+        content = result.get('content') or []
+        text = ''.join(
+            item.get('text', '') for item in content
+            if isinstance(item, dict) and item.get('type') == 'text'
+        ).strip()
+        return (True, text) if text else (False, f"[{self.provider_name}] API返回格式异常")
+
+
+class GeminiGenerateContentProvider(LLMProvider):
+    """Google Gemini generateContent REST protocol adapter."""
+
+    def call_api(self, prompt: str, model_config: Dict, max_tokens: int = 2000) -> Tuple[bool, str]:
+        api_key = model_config.get('api_key', '')
+        if not api_key:
+            return False, f"[{self.provider_name}] API Key 未配置"
+        model_id = model_config.get('model_id', '')
+        if not model_id:
+            return False, f"[{self.provider_name}] 模型 ID 未配置"
+        from urllib.parse import quote
+
+        endpoint = model_config.get('endpoint') or '/models/{model_id}:generateContent'
+        endpoint = endpoint.replace('{model_id}', quote(model_id, safe=''))
+        body = {
+            'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+            'generationConfig': {
+                'maxOutputTokens': self._max_output_tokens(model_config, max_tokens),
+                'temperature': model_config.get('temperature', 0.7),
+            },
+        }
+        system_prompt = model_config.get('system_prompt')
+        if system_prompt:
+            body['systemInstruction'] = {'parts': [{'text': system_prompt}]}
+        headers = {'x-goog-api-key': api_key, 'Content-Type': 'application/json'}
+        ok, result = self._post_json(self._url(endpoint), headers, body, model_config)
+        if not ok:
+            return False, str(result)
+        candidates = result.get('candidates') or []
+        parts = []
+        if candidates and isinstance(candidates[0], dict):
+            content = candidates[0].get('content') or {}
+            parts = content.get('parts') or []
+        text = ''.join(
+            part.get('text', '') for part in parts
+            if isinstance(part, dict) and isinstance(part.get('text'), str)
+        ).strip()
+        if text:
+            return True, text
+        feedback = result.get('promptFeedback') or {}
+        reason = feedback.get('blockReason')
+        if reason:
+            return False, f"[{self.provider_name}] 请求被模型安全策略拦截: {reason}"
+        return False, f"[{self.provider_name}] API返回格式异常"
+
+
+class GeminiInteractionsProvider(LLMProvider):
+    """Google Gemini Interactions API adapter with server-side storage disabled."""
+
+    def call_api(self, prompt: str, model_config: Dict, max_tokens: int = 2000) -> Tuple[bool, str]:
+        api_key = model_config.get('api_key', '')
+        if not api_key:
+            return False, f"[{self.provider_name}] API Key 未配置"
+        model_id = model_config.get('model_id', '')
+        if not model_id:
+            return False, f"[{self.provider_name}] 模型 ID 未配置"
+        body = {
+            'model': model_id,
+            'input': prompt,
+            'store': False,
+            'generation_config': {
+                'max_output_tokens': self._max_output_tokens(model_config, max_tokens),
+            },
+        }
+        system_prompt = model_config.get('system_prompt')
+        if system_prompt:
+            body['system_instruction'] = system_prompt
+        headers = {'x-goog-api-key': api_key, 'Content-Type': 'application/json'}
+        endpoint = model_config.get('endpoint') or '/interactions'
+        ok, result = self._post_json(self._url(endpoint), headers, body, model_config)
+        if not ok:
+            return False, str(result)
+        output = result.get('output_text')
+        if isinstance(output, str) and output.strip():
+            return True, output.strip()
+        parts = []
+        for step in result.get('steps') or []:
+            if not isinstance(step, dict) or step.get('type') != 'model_output':
+                continue
+            for content in step.get('content') or []:
+                if isinstance(content, dict) and content.get('type') == 'text':
+                    if isinstance(content.get('text'), str):
+                        parts.append(content['text'])
+        text = ''.join(parts).strip()
+        return (True, text) if text else (False, f"[{self.provider_name}] API返回格式异常")
+
+
 class LLMProviderFactory:
     """LLM Provider 工厂类"""
 
-    _providers = {'openai': OpenAIProvider, 'dashscope': DashScopeProvider}
+    _providers = {
+        'openai_chat': OpenAIProvider,
+        'openai_responses': OpenAIResponsesProvider,
+        'anthropic_messages': AnthropicMessagesProvider,
+        'gemini_generate_content': GeminiGenerateContentProvider,
+        'gemini_interactions': GeminiInteractionsProvider,
+        'dashscope': DashScopeProvider,
+    }
 
     @classmethod
     def create_provider(cls, provider_name: str, provider_config: Dict) -> LLMProvider:
-        api_style = provider_config.get('api_style', 'openai').lower()
-        provider_class = cls._providers.get(api_style)
+        protocol = normalize_llm_protocol(
+            provider_config.get('protocol') or provider_config.get('api_style', 'openai')
+        )
+        provider_class = cls._providers.get(protocol)
         if not provider_class:
-            raise ValueError(f"不支持的API风格: {api_style}")
+            raise ValueError(f"不支持的LLM协议: {protocol}")
         return provider_class(provider_config, provider_name)
 
 

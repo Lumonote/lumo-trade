@@ -28,6 +28,8 @@ const BACKEND_HOST: &str = "127.0.0.1";
 const BACKEND_PORT: u16 = 7070;
 const BACKEND_BUNDLE_MODE: &str = env!("KRONOS_BACKEND_BUNDLE_MODE");
 const WEB_SERVER: &str = env!("KRONOS_WEB_SERVER");
+const RELEASE_VERSION: &str = env!("KRONOS_RELEASE_VERSION");
+const BUNDLE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const BACKEND_PID_FILE: &str = "backend.pid";
 /// SIGTERM 后给后端的收尾宽限:8 × 50ms ≈ 0.4s,之后直接 SIGKILL。
 #[cfg(unix)]
@@ -422,6 +424,8 @@ fn start_backend(app: &tauri::App) -> (Option<Child>, String) {
             .env("KRONOS_PROJECT_ROOT", &project_root)
             .env("KRONOS_USER_DIR", &user_dir)
             .env("KRONOS_DESKTOP", "tauri")
+            .env("KRONOS_RELEASE_VERSION", RELEASE_VERSION)
+            .env("KRONOS_BUNDLE_VERSION", BUNDLE_VERSION)
             .env("KRONOS_PARENT_PID", std::process::id().to_string())
             .env("KRONOS_SOURCE_CONFIG_DIR", &source_config_dir)
             .env("KRONOS_HOST", BACKEND_HOST)
@@ -514,6 +518,8 @@ fn start_backend(app: &tauri::App) -> (Option<Child>, String) {
         .args(args)
         .current_dir(project_root)
         .env("KRONOS_DESKTOP", "tauri")
+        .env("KRONOS_RELEASE_VERSION", RELEASE_VERSION)
+        .env("KRONOS_BUNDLE_VERSION", BUNDLE_VERSION)
         .env("KRONOS_PARENT_PID", std::process::id().to_string())
         .env("KRONOS_USER_DIR", &user_dir)
         .env("KRONOS_SOURCE_CONFIG_DIR", &source_config_dir)

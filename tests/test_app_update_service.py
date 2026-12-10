@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import io
+import json
+
+from webui.services.app_update_service import check_app_update, parse_release_version
+
+
+def _opener_for(release):
+    payload = json.dumps(release).encode("utf-8")
+
+    def opener(_request, timeout):
+        assert timeout == 8
+        return io.BytesIO(payload)
+
+    return opener
+
+
+def test_parse_release_version_handles_optional_tag_prefix():
+    assert parse_release_version("v2.10.3") == (2, 10, 3)
+    assert parse_release_version("2.9.12") == (2, 9, 12)
+    assert parse_release_version("main") is None
+
+
+def test_check_app_update_compares_release_tags_and_selects_matching_installer(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"version": "1.1.7"}), encoding="utf-8")
+    release = {
+        "tag_name": "v2.2.0",
+        "html_url": "https://github.com/Lumonote/lumo-trade/releases/tag/v2.2.0",
+        "published_at": "2026-12-10T12:00:00Z",
+        "body": "模型协议优化\n\n修复配置迁移。",
+        "assets": [
+            {
+                "name": "Lumo_Trade_1.1.7_x64-setup.exe",
+                "browser_download_url": "https://github.com/Lumonote/lumo-trade/releases/download/v2.2.0/Lumo_Trade_1.1.7_x64-setup.exe",
+                "size": 1024,
+            },
+            {
+                "name": "Lumo_Trade_1.1.7_aarch64.dmg",
+                "browser_download_url": "https://github.com/Lumonote/lumo-trade/releases/download/v2.2.0/Lumo_Trade_1.1.7_aarch64.dmg",
+                "size": 2048,
+            },
+            {
+                "name": "bad-installer.exe",
+                "browser_download_url": "https://example.com/bad-installer.exe",
+                "size": 2048,
+            },
+        ],
+    }
+
+    result = check_app_update(
+        tmp_path,
+        current_version="v2.1.9",
+        system="Windows",
+        machine="AMD64",
+        opener=_opener_for(release),
+    )
+
+    assert result["update_available"] is True
+    assert result["current_version"] == "v2.1.9"
+    assert result["bundle_version"] == "1.1.7"
+    assert result["latest_version"] == "v2.2.0"
+    assert result["release_notes"] == "模型协议优化\n\n修复配置迁移。"
+    assert [asset["name"] for asset in result["installers"]] == ["Lumo_Trade_1.1.7_x64-setup.exe"]
+
+
+def test_check_app_update_does_not_offer_older_or_non_github_installers():
+    release = {
+        "tag_name": "v2.1.9",
+        "html_url": "https://github.com/Lumonote/lumo-trade/releases/tag/v2.1.9",
+        "assets": [
+            {
+                "name": "setup.exe",
+                "browser_download_url": "https://example.com/setup.exe",
+                "size": 1,
+            }
+        ],
+    }
+
+    result = check_app_update(
+        current_version="v2.2.0",
+        system="Windows",
+        machine="AMD64",
+        opener=_opener_for(release),
+    )
+
+    assert result["update_available"] is False
+    assert result["current_is_newer_than_release"] is True
+    assert result["installers"] == []
+
+
+def test_check_app_update_does_not_offer_known_wrong_architecture():
+    release = {
+        "tag_name": "v2.2.0",
+        "html_url": "https://github.com/Lumonote/lumo-trade/releases/tag/v2.2.0",
+        "assets": [
+            {
+                "name": "Lumo_Trade_x64-setup.exe",
+                "browser_download_url": "https://github.com/Lumonote/lumo-trade/releases/download/v2.2.0/setup.exe",
+                "size": 1,
+            }
+        ],
+    }
+
+    result = check_app_update(
+        current_version="v2.1.9",
+        system="Windows",
+        machine="ARM64",
+        opener=_opener_for(release),
+    )
+
+    assert result["installers"] == []

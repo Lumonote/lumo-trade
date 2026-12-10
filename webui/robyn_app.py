@@ -29,6 +29,7 @@ from webui.parent_watchdog import start_parent_watchdog
 from webui.services.model_runtime import load_model_payload, loaded_model_info, run_prediction_payload
 from webui.services import futures_service, quant_radar_service, star_orbit_service
 from webui.services import license_service
+from webui.services.app_update_service import UpdateCheckError, check_app_update
 from webui.services import stock_screener_service
 from webui.services import growth_research_service
 from webui.services import market_health_service
@@ -558,9 +559,33 @@ def get_settings(request: Request) -> Response:
     return _json_response(webui_core.CONFIGURATION_SERVICE.settings_payload())
 
 
+@_native_get("/api/app-update")
+def get_app_update(request: Request) -> Response:
+    try:
+        payload = check_app_update(Path(webui_core.PROJECT_ROOT))
+        return _json_response(payload)
+    except UpdateCheckError as exc:
+        return _json_response({
+            "success": False,
+            "error": str(exc),
+            "release_url": "https://github.com/Lumonote/lumo-trade/releases",
+        }, 502)
+
+
 @_native_post("/api/settings/llm")
 def save_llm_settings(request: Request) -> Response:
-    return _json_response(webui_core.CONFIGURATION_SERVICE.save_llm_settings(_request_json(request)))
+    try:
+        return _json_response(webui_core.CONFIGURATION_SERVICE.save_llm_settings(_request_json(request)))
+    except ValueError as exc:
+        return _json_response({"success": False, "error": str(exc)}, 400)
+
+
+@_native_post("/api/settings/llm/test")
+def test_llm_provider(request: Request) -> Response:
+    try:
+        return _json_response(webui_core.CONFIGURATION_SERVICE.test_llm_provider(_request_json(request)))
+    except ValueError as exc:
+        return _json_response({"success": False, "error": str(exc)}, 400)
 
 
 @_native_post("/api/settings/tushare")
