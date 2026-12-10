@@ -9,6 +9,53 @@ from pathlib import Path
 from typing import Any
 
 
+LLM_PROTOCOLS = [
+    {"value": "openai_chat", "label": "OpenAI Chat Completions"},
+    {"value": "openai_responses", "label": "OpenAI Responses"},
+    {"value": "anthropic_messages", "label": "Anthropic Messages"},
+    {"value": "gemini_interactions", "label": "Gemini Interactions API"},
+    {"value": "gemini_generate_content", "label": "Gemini generateContent（旧版）"},
+    {"value": "dashscope", "label": "阿里云 DashScope 原生协议"},
+]
+
+# Provider presets only seed endpoints/protocols. Model IDs stay editable and are
+# intentionally blank so users select a model available to their own account.
+LLM_PROVIDER_PRESETS = [
+    {"id": "openai", "name": "OpenAI官方", "region": "国际", "base_url": "https://api.openai.com/v1", "protocol": "openai_responses", "model_key": "主模型", "model_id_hint": "以 OpenAI 控制台中的模型 ID 为准", "endpoint": "/responses"},
+    {"id": "anthropic", "name": "Anthropic官方", "region": "国际", "base_url": "https://api.anthropic.com", "protocol": "anthropic_messages", "model_key": "主模型", "model_id_hint": "以 Anthropic 控制台中的模型 ID 为准", "endpoint": "/v1/messages"},
+    {"id": "google", "name": "Google Gemini", "region": "国际", "base_url": "https://generativelanguage.googleapis.com/v1beta", "protocol": "gemini_interactions", "model_key": "主模型", "model_id_hint": "以 Google AI Studio 中支持 Interactions 的模型 ID 为准", "endpoint": "/interactions"},
+    {"id": "deepseek", "name": "DeepSeek官方", "region": "国内", "base_url": "https://api.deepseek.com", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "如 deepseek-chat，按账号权限填写", "endpoint": "/chat/completions"},
+    {"id": "qwen", "name": "阿里云百炼", "region": "国内", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "如 qwen-plus，按账号权限填写", "endpoint": "/chat/completions"},
+    {"id": "zhipu", "name": "智谱AI", "region": "国内", "base_url": "https://open.bigmodel.cn/api/paas/v4", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以智谱开放平台中的模型 ID 为准", "endpoint": "/chat/completions"},
+    {"id": "moonshot", "name": "Kimi官方", "region": "国内", "base_url": "https://api.moonshot.cn/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以 Moonshot 平台中的模型 ID 为准", "endpoint": "/chat/completions"},
+    {"id": "minimax", "name": "MiniMax官方", "region": "国内", "base_url": "https://api.minimaxi.com/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以 MiniMax 开放平台中的模型 ID 为准", "endpoint": "/chat/completions"},
+]
+
+_LLM_PROTOCOL_ALIASES = {
+    "openai": "openai_chat",
+    "openai_chat": "openai_chat",
+    "chat_completions": "openai_chat",
+    "openai_chat_completions": "openai_chat",
+    "openai_compatible": "openai_chat",
+    "openai_responses": "openai_responses",
+    "responses": "openai_responses",
+    "anthropic": "anthropic_messages",
+    "claude": "anthropic_messages",
+    "anthropic_messages": "anthropic_messages",
+    "gemini": "gemini_generate_content",
+    "google": "gemini_generate_content",
+    "gemini_generate_content": "gemini_generate_content",
+    "gemini_interactions": "gemini_interactions",
+    "interactions": "gemini_interactions",
+    "dashscope": "dashscope",
+}
+
+
+def _normalize_llm_protocol(value: Any) -> str:
+    value = str(value or "openai").strip().lower().replace("-", "_").replace(" ", "_")
+    return _LLM_PROTOCOL_ALIASES.get(value, value)
+
+
 def _strip_json_comments(text: str) -> str:
     result: list[str] = []
     in_string = False
@@ -290,9 +337,11 @@ class RuntimeConfigurationService:
             provider_key = api_keys.get(provider_name, "")
             providers.append({
                 "name": provider_name,
+                "preset_id": provider_cfg.get("preset_id", ""),
                 "enabled": bool(provider_cfg.get("enabled", False)),
                 "base_url": provider_cfg.get("base_url", ""),
                 "api_style": provider_cfg.get("api_style", "openai"),
+                "protocol": _normalize_llm_protocol(provider_cfg.get("protocol") or provider_cfg.get("api_style", "openai")),
                 "default_timeout": provider_cfg.get("default_timeout"),
                 "has_api_key": bool(provider_key),
                 "api_key_masked": _mask_secret(provider_key),
@@ -305,6 +354,8 @@ class RuntimeConfigurationService:
             "llm": {
                 "enabled_models": llm.get("enabled_models", []),
                 "providers": providers,
+                "protocols": LLM_PROTOCOLS,
+                "provider_presets": LLM_PROVIDER_PRESETS,
                 "configured": any(
                     model in available_model_keys and bool(api_keys.get(model.split("/", 1)[0], ""))
                     for model in enabled_models
@@ -342,6 +393,8 @@ class RuntimeConfigurationService:
             return str(value or "").strip()
 
         normalized: dict[str, Any] = {}
+        preset_ids = {preset["id"] for preset in LLM_PROVIDER_PRESETS}
+        supported_protocols = {protocol["value"] for protocol in LLM_PROTOCOLS}
         items = providers.items() if isinstance(providers, dict) else (
             ((p.get("name"), p) for p in providers) if isinstance(providers, list) else []
         )
@@ -349,11 +402,20 @@ class RuntimeConfigurationService:
             name = _str(provider_name) or _str((provider_cfg or {}).get("name"))
             if not name or not isinstance(provider_cfg, dict):
                 continue
+            protocol = _normalize_llm_protocol(provider_cfg.get("protocol") or provider_cfg.get("api_style"))
+            if protocol not in supported_protocols:
+                raise ValueError(f"不支持的模型协议：{protocol}")
+            raw_preset_id = _str(provider_cfg.get("preset_id"))
             out_provider: dict[str, Any] = {
                 "enabled": bool(provider_cfg.get("enabled", False)),
                 "base_url": _str(provider_cfg.get("base_url")),
-                "api_style": _str(provider_cfg.get("api_style")) or "openai",
+                "protocol": protocol,
+                # Retain the legacy key for older readers. Protocol-aware readers
+                # prefer `protocol`; OpenAI-compatible legacy configs keep working.
+                "api_style": "dashscope" if protocol == "dashscope" else "openai",
             }
+            if raw_preset_id in preset_ids:
+                out_provider["preset_id"] = raw_preset_id
             default_timeout = _int_or_none(provider_cfg.get("default_timeout"))
             if default_timeout is not None:
                 out_provider["default_timeout"] = default_timeout
@@ -410,19 +472,84 @@ class RuntimeConfigurationService:
             elif payload.get("clear_empty_api_keys"):
                 api_keys.pop(str(provider), None)
 
+        provider_payload = None
+        if "providers" in payload:
+            raw_providers = payload.get("providers")
+            provider_items = raw_providers if isinstance(raw_providers, list) else []
+            explicitly_cleared = {
+                str(provider).strip()
+                for provider, key in (payload.get("api_keys") or {}).items()
+                if payload.get("clear_empty_api_keys") and not str(key or "").strip()
+            }
+            for item in provider_items:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                old_name = str(item.get("original_name") or "").strip()
+                if old_name and name and old_name != name:
+                    if name not in explicitly_cleared and name not in api_keys and old_name in api_keys:
+                        api_keys[name] = api_keys[old_name]
+                    api_keys.pop(old_name, None)
+            provider_payload = self._normalize_provider_config(raw_providers)
+            active_provider_names = set(provider_payload["providers"])
+            api_keys = {name: key for name, key in api_keys.items() if name in active_provider_names}
+
+        enabled_models = [str(item) for item in enabled if item]
+        if provider_payload is not None:
+            valid_models = {
+                f"{name}/{model_key}"
+                for name, provider in provider_payload["providers"].items()
+                for model_key in provider["models"]
+            }
+            enabled_models = [item for item in enabled_models if item in valid_models]
+
         saved = {
-            "enabled_models": [str(item) for item in enabled if item],
+            "enabled_models": enabled_models,
             "api_keys": api_keys,
         }
         path = self._save_user_config("llm_config.json", saved)
 
         # 可选:同时落盘 Provider 定义(地址 / 模型名称 / 描述等)。整表覆盖,
         # 不传则保持现有行为(向后兼容“仅改 Key”)。
-        if "providers" in payload:
-            provider_payload = self._normalize_provider_config(payload.get("providers"))
+        if provider_payload is not None:
             self._save_user_config("llm_provider_config.json", provider_payload)
 
         return {"success": True, "path": str(path), "settings": self.settings_payload()}
+
+    def test_llm_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Probe an unsaved provider/model configuration without persisting secrets."""
+        raw_provider = payload.get("provider", payload)
+        provider_list = [raw_provider] if isinstance(raw_provider, dict) else []
+        provider_payload = self._normalize_provider_config(provider_list)
+        if len(provider_payload["providers"]) != 1:
+            return {"success": False, "error": "请填写一个完整的模型供应商配置"}
+        name, provider = next(iter(provider_payload["providers"].items()))
+        if not provider.get("base_url"):
+            return {"success": False, "error": "请先填写接口地址"}
+        model_key, model = next(iter(provider["models"].items()), (None, None))
+        if not model_key or not model:
+            return {"success": False, "error": "请至少填写一个模型 ID"}
+        api_key = str(payload.get("api_key") or "").strip()
+        if not api_key:
+            saved_keys = self.load_llm_config().get("api_keys", {})
+            api_key = saved_keys.get(name, "") or saved_keys.get(str(raw_provider.get("original_name") or ""), "")
+        if not api_key:
+            return {"success": False, "error": "请先填写 API Key"}
+        model["api_key"] = api_key
+        model.setdefault("timeout", provider.get("default_timeout", 20))
+        model["retry_times"] = 1
+        try:
+            from analysis.llm_service import LLMProviderFactory
+
+            client = LLMProviderFactory.create_provider(name, provider)
+            ok, response = client.call_api("请只回复：连接成功", model, max_tokens=64)
+        except Exception as exc:  # noqa: BLE001 - report adapter/config errors without secrets
+            error = str(exc).replace(api_key, "[已隐藏]") if api_key else str(exc)
+            return {"success": False, "error": f"协议配置失败：{error[:240]}"}
+        if ok:
+            return {"success": True, "message": "连接成功"}
+        error = str(response).replace(api_key, "[已隐藏]") if api_key else str(response)
+        return {"success": False, "error": error[:400]}
 
     def save_tushare_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         current = self.load_tushare_config()

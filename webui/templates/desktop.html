@@ -1275,6 +1275,42 @@
 
         {% if active_page == 'settings' %}
         <section class="grid two">
+          <div class="panel app-update-panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">应用更新</h2>
+                <p class="item-meta">检查 GitHub 正式版本、阅读更新记录，并下载适配当前系统的安装包。</p>
+              </div>
+              <span id="appUpdateMeta" class="panel-meta">尚未检查</span>
+            </div>
+            <div class="panel-body app-update-body">
+              <div class="app-update-current">
+                <span>当前发布版本 <strong id="appUpdateCurrentVersion">读取中</strong></span>
+                <span>桌面安装包 <strong id="appUpdateBundleVersion">读取中</strong></span>
+              </div>
+              <div class="actions app-update-actions">
+                <button id="appUpdateCheckBtn" class="button" type="button">检查更新</button>
+                <a id="appUpdateReleaseLink" class="button secondary" href="https://github.com/Lumonote/lumo-trade/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+              </div>
+              <div id="appUpdateStatus" class="notice status info" role="status" aria-live="polite">打开设置页后会自动检查一次，也可以手动检查。</div>
+              <div id="appUpdateResult" class="app-update-result" hidden>
+                <div class="app-update-release-heading">
+                  <div>
+                    <span class="item-meta">最新正式版本</span>
+                    <strong id="appUpdateLatestVersion" class="app-update-version"></strong>
+                  </div>
+                  <span id="appUpdatePublishedAt" class="item-meta"></span>
+                </div>
+                <div id="appUpdateInstallers" class="actions app-update-installers"></div>
+                <p id="appUpdateInstallHelp" class="item-meta">下载安装包后按系统提示完成安装。升级会继续使用本机现有配置和数据。</p>
+                <details class="app-update-notes" open>
+                  <summary>GitHub 更新记录</summary>
+                  <pre id="appUpdateNotes"></pre>
+                </details>
+              </div>
+            </div>
+          </div>
+
           <div class="panel">
             <div class="panel-header">
               <h2 class="panel-title">AI 分析模型</h2>

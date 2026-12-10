@@ -16,7 +16,14 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from analysis.llm_service import OpenAIProvider
+from analysis.llm_service import (
+    AnthropicMessagesProvider,
+    GeminiGenerateContentProvider,
+    GeminiInteractionsProvider,
+    LLMProviderFactory,
+    OpenAIProvider,
+    OpenAIResponsesProvider,
+)
 
 
 def _success_response(content: str = "这是一段分析结论。"):
@@ -150,6 +157,133 @@ def test_success_first_try_does_not_retry(mock_post, _sleep):
     assert ok is True
     assert mock_post.call_count == 1
     _sleep.assert_not_called()
+
+
+@patch("analysis.llm_service.requests.post")
+def test_openai_responses_protocol_sends_instructions_and_parses_output(mock_post):
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "output": [{"content": [{"type": "output_text", "text": "Responses API 已连接"}]}]
+    }
+    mock_post.return_value = response
+    provider = OpenAIResponsesProvider(
+        {"base_url": "https://api.example.test/v1", "protocol": "openai_responses"}, "OpenAI"
+    )
+
+    ok, text = provider.call_api(
+        "测试", {"api_key": "secret", "model_id": "example-model", "system_prompt": "只读回答"}
+    )
+
+    assert (ok, text) == (True, "Responses API 已连接")
+    kwargs = mock_post.call_args.kwargs
+    assert mock_post.call_args.args[0] == "https://api.example.test/v1/responses"
+    assert kwargs["json"]["instructions"] == "只读回答"
+    assert kwargs["json"]["input"] == "测试"
+    assert kwargs["headers"]["Authorization"] == "Bearer secret"
+
+
+@patch("analysis.llm_service.requests.post")
+def test_anthropic_messages_protocol_uses_native_headers_and_system(mock_post):
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "content": [{"type": "text", "text": "Anthropic 已连接"}],
+        "usage": {"input_tokens": 3},
+    }
+    mock_post.return_value = response
+    provider = AnthropicMessagesProvider(
+        {"base_url": "https://api.example.test", "protocol": "anthropic_messages"}, "Claude"
+    )
+
+    ok, text = provider.call_api(
+        "测试", {"api_key": "secret", "model_id": "claude-test", "system_prompt": "只读回答"}
+    )
+
+    assert (ok, text) == (True, "Anthropic 已连接")
+    kwargs = mock_post.call_args.kwargs
+    assert mock_post.call_args.args[0] == "https://api.example.test/v1/messages"
+    assert kwargs["headers"]["x-api-key"] == "secret"
+    assert kwargs["headers"]["anthropic-version"] == "2023-06-01"
+    assert kwargs["json"]["system"] == "只读回答"
+
+
+@patch("analysis.llm_service.requests.post")
+def test_gemini_protocol_expands_model_id_and_parses_candidates(mock_post):
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "Gemini 已连接"}]}}]
+    }
+    mock_post.return_value = response
+    provider = GeminiGenerateContentProvider(
+        {"base_url": "https://generativelanguage.googleapis.com/v1beta", "protocol": "gemini"},
+        "Gemini",
+    )
+
+    ok, text = provider.call_api("测试", {"api_key": "secret", "model_id": "gemini-test"})
+
+    assert (ok, text) == (True, "Gemini 已连接")
+    kwargs = mock_post.call_args.kwargs
+    assert mock_post.call_args.args[0].endswith("/models/gemini-test:generateContent")
+    assert kwargs["headers"]["x-goog-api-key"] == "secret"
+    assert kwargs["json"]["contents"][0]["parts"][0]["text"] == "测试"
+
+
+@patch("analysis.llm_service.requests.post")
+def test_gemini_interactions_protocol_disables_storage_and_parses_text(mock_post):
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Interactions 已连接"}]}]
+    }
+    mock_post.return_value = response
+    provider = GeminiInteractionsProvider(
+        {"base_url": "https://generativelanguage.googleapis.com/v1beta", "protocol": "gemini_interactions"},
+        "Gemini",
+    )
+
+    ok, text = provider.call_api(
+        "测试", {"api_key": "secret", "model_id": "gemini-test", "system_prompt": "只读回答"}
+    )
+
+    assert (ok, text) == (True, "Interactions 已连接")
+    kwargs = mock_post.call_args.kwargs
+    assert mock_post.call_args.args[0] == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert kwargs["json"]["store"] is False
+    assert kwargs["json"]["system_instruction"] == "只读回答"
+
+
+def test_provider_factory_accepts_legacy_aliases_and_new_protocols():
+    assert isinstance(LLMProviderFactory.create_provider("legacy", {"api_style": "openai"}), OpenAIProvider)
+    assert isinstance(LLMProviderFactory.create_provider("claude", {"protocol": "anthropic_messages"}), AnthropicMessagesProvider)
+
+
+@patch("analysis.llm_service.requests.post")
+def test_legacy_dashscope_provider_honors_per_model_openai_compatible_format(mock_post):
+    mock_post.return_value = _success_response("兼容模式正常")
+    provider = LLMProviderFactory.create_provider(
+        "百炼", {"api_style": "dashscope", "base_url": "https://dashscope.aliyuncs.com/api/v1"}
+    )
+
+    ok, text = provider.call_api(
+        "测试",
+        _model_cfg(
+            model_id="qwen-plus",
+            endpoint="/services/aigc/text-generation/generation",
+            request_format="openai",
+        ),
+    )
+
+    assert ok is True
+    assert text == "兼容模式正常"
+    assert mock_post.call_args.args[0] == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    )
 
 
 def test_llm_config_prefers_provider_config_from_kronos_config_dir(tmp_path, monkeypatch):

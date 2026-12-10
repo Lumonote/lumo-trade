@@ -23,6 +23,109 @@
   --shadow-md: 0 10px 24px rgba(18, 31, 49, 0.08);
 }
 
+.app-update-panel {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  border-color: #cdd9e7;
+  background:
+    radial-gradient(ellipse at 94% 0%, rgba(47, 111, 221, 0.08), transparent 34%),
+    var(--surface);
+}
+
+.app-update-panel > .panel-header {
+  align-items: flex-start;
+}
+
+.app-update-panel .panel-title {
+  margin-bottom: 4px;
+}
+
+.app-update-panel .panel-header .item-meta {
+  margin: 0;
+}
+
+.app-update-body {
+  display: grid;
+  gap: 14px;
+}
+
+.app-update-current,
+.app-update-release-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.app-update-current > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.app-update-current strong {
+  margin-left: 5px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-actions,
+.app-update-installers {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.app-update-result {
+  display: grid;
+  gap: 12px;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.app-update-release-heading {
+  justify-content: space-between;
+}
+
+.app-update-release-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.app-update-version {
+  color: var(--ink);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-download {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.app-update-notes {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.app-update-notes summary {
+  color: var(--ink-2);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.app-update-notes pre {
+  max-height: 320px;
+  margin: 10px 0 0;
+  overflow: auto;
+  color: var(--ink-2);
+  font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 * {
   box-sizing: border-box;
 }
