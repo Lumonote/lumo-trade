@@ -1,5 +1,5 @@
 {
-  "version": "1.1.6",
+  "version": "1.1.7",
   "short_version": "1.1",
   "channel": "stable",
   "artifact_template": "lumo_trade_v{version}_{platform}_{timestamp}",

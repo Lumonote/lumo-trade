@@ -42,6 +42,22 @@ def _model_cfg(**overrides):
     return cfg
 
 
+@patch("analysis.llm_service.requests.post")
+def test_provider_accepts_request_specific_system_prompt(mock_post):
+    mock_post.return_value = _success_response("只读回答")
+    system_prompt = "你是只读业务数据助手，不给交易建议。"
+
+    ok, text = _provider().call_api(
+        "查询本地事实",
+        _model_cfg(system_prompt=system_prompt),
+    )
+
+    assert ok is True
+    assert text == "只读回答"
+    payload = mock_post.call_args.kwargs["json"]
+    assert payload["messages"][0] == {"role": "system", "content": system_prompt}
+
+
 @patch("analysis.llm_service.time.sleep", return_value=None)
 @patch("analysis.llm_service.requests.post")
 def test_transient_ssl_eof_is_retried_without_retry_enabled(mock_post, _sleep):

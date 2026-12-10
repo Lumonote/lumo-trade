@@ -1926,7 +1926,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "lumo_trade"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "tauri",
  "tauri-build",

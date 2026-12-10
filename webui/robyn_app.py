@@ -37,6 +37,7 @@ from webui.services import market_capital_service
 from webui.services import market_macro_service
 from webui.services import market_limits_service
 from webui.services import short_term_screen_service
+from webui.services import agent_assistant_service
 from webui.services.watchlist_service import WatchlistStorageError
 from webui.routes.stock_journal_routes import register_stock_journal_routes
 from data_store import quant_radar_repo, star_orbit_repo
@@ -419,8 +420,13 @@ def prediction_console(request: Request) -> Response:
 
 def _desktop_response(page: str = "features") -> Response:
     page = webui_core.resolve_desktop_page(page)
+    assistant_enabled = agent_assistant_service.assistant_status()["enabled"]
     if page == "short_term":
-        return _render_template("short_term_screen.html", desktop_mode=webui_core.desktop_mode_enabled())
+        return _render_template(
+            "short_term_screen.html",
+            desktop_mode=webui_core.desktop_mode_enabled(),
+            assistant_enabled=assistant_enabled,
+        )
     if page not in webui_core.DESKTOP_PAGES:
         return _text_response("Not Found", status_code=404)
     return _render_template(
@@ -430,6 +436,7 @@ def _desktop_response(page: str = "features") -> Response:
         page_title=webui_core.DESKTOP_PAGES[page]["title"],
         page_subtitle=webui_core.DESKTOP_PAGES[page]["subtitle"],
         desktop_mode=webui_core.desktop_mode_enabled(),
+        assistant_enabled=assistant_enabled,
     )
 
 
@@ -897,6 +904,11 @@ def opportunity_canvas(request: Request) -> Response:
 
 
 # ----------------------------- 风险·机遇 作战大屏 command center -----------------------------
+
+@_native_post("/api/agent/query")
+def agent_query(request: Request) -> Response:
+    payload, status_code = agent_assistant_service.query_assistant(_request_json(request))
+    return _json_response(payload, status_code=status_code)
 
 @_native_get("/api/short-term/overview")
 def short_term_overview(request: Request) -> Response:

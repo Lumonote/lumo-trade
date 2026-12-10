@@ -35,6 +35,7 @@ def test_robyn_route_manifest_contains_native_routes(robyn_module):
         ("POST", "/api/batch-analysis/start"),
         ("POST", "/api/pattern-search/match"),
         ("POST", "/api/pattern-search/refresh"),
+        ("POST", "/api/agent/query"),
         ("GET", "/api/trading-clients"),
         ("GET", "/api/snapshot"),
         ("GET", "/api/settings"),
@@ -46,6 +47,28 @@ def test_robyn_route_manifest_contains_native_routes(robyn_module):
     assert expected_native <= manifest
     assert expected_native <= native_manifest
     assert manifest == native_manifest
+
+
+def test_agent_query_api_and_llm_gated_page_panel(robyn_module, monkeypatch):
+    from robyn.testing import TestClient
+
+    service = robyn_module.agent_assistant_service
+    monkeypatch.setattr(service, "assistant_status", lambda: {"enabled": True, "model": "provider/model"})
+    monkeypatch.setattr(service, "query_assistant", lambda payload: ({
+        "success": True,
+        "answer": "已读取当前菜单数据。",
+        "echo": payload.get("question"),
+    }, 200))
+
+    with TestClient(robyn_module.app) as client:
+        page = client.get("/desktop/market_health")
+        response = client.post("/api/agent/query", json_data={"question": "查看市场数据"})
+
+    assert page.status_code == 200
+    assert "业务数据问答" in page.text
+    assert "/static/lumo_agent_assistant.js" in page.text
+    assert response.status_code == 200
+    assert response.json()["echo"] == "查看市场数据"
 
 
 def test_watchlist_storage_error_is_not_a_successful_empty_response(robyn_module):
