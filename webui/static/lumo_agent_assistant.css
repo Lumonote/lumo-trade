@@ -84,6 +84,8 @@
 .lumo-agent-submit-row button { border: 0; border-radius: 8px; padding: 7px 16px; color: #fff; background: #3776bd; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .lumo-agent-submit-row button:disabled { opacity: .6; cursor: wait; }
 .nav a.agent-context-active { outline: 2px solid rgba(112, 184, 255, .78); outline-offset: 2px; box-shadow: 0 0 18px rgba(83, 158, 244, .2); }
+[data-agent-area].agent-context-active { outline: 2px solid rgba(112, 184, 255, .82); outline-offset: 2px; box-shadow: 0 0 22px rgba(83, 158, 244, .24); }
+.modal-shell.agent-context-active { outline-offset: -4px; }
 @media (max-width: 600px) {
   .lumo-agent-toggle { right: 14px; bottom: 14px; width: 60px; height: 60px; }
   .lumo-agent-panel { left: 8px; top: 8px; width: calc(100vw - 16px); height: min(680px, calc(100vh - 16px)); }

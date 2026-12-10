@@ -125,6 +125,61 @@ _PAGE_LIMITATIONS = {
     "settings": "配置页的密钥和配置内容不会交给智能体；当前仅开放数据新鲜度和来源状态查询。",
 }
 
+_AREA_CONTEXTS = {
+    "short_term": {
+        "sector_radar": "板块异动雷达",
+        "emotion": "当日封板情绪",
+        "stock_alerts": "个股异动",
+        "relation_scene": "短线关联态势",
+        "big_buys": "大单买入监控",
+        "limit_up": "当日涨停股票",
+        "limit_down": "当日跌停股票",
+        "hot_stocks": "股票热度排行",
+        "popularity_rises": "人气快速攀升",
+        "big_sells": "大笔卖出监控",
+        "signal_matrix": "板块信号矩阵",
+        "news": "市场快讯流",
+        "stock_detail": "个股档案",
+        "sector_detail": "板块档案",
+        "order_detail": "盘口事件详情",
+        "short_news": "短线快讯详情",
+        "core_news": "核心消息详情",
+        "calendar": "未来催化日程",
+    },
+    "desktop": {
+        "stock_context": "个股工作台",
+        "stock_kline": "个股K线与分析",
+    },
+}
+
+_AREA_SKILLS = {
+    "sector_radar": ("data-provenance-query",),
+    "emotion": ("data-provenance-query",),
+    "stock_alerts": ("data-provenance-query",),
+    "relation_scene": ("data-provenance-query",),
+    "big_buys": ("data-provenance-query",),
+    "limit_up": ("data-provenance-query",),
+    "limit_down": ("data-provenance-query",),
+    "hot_stocks": ("data-provenance-query",),
+    "popularity_rises": ("data-provenance-query",),
+    "big_sells": ("data-provenance-query",),
+    "signal_matrix": ("data-provenance-query",),
+    "news": ("data-provenance-query",),
+    "stock_detail": ("data-provenance-query",),
+    "sector_detail": ("data-provenance-query",),
+    "order_detail": ("data-provenance-query",),
+    "short_news": ("data-provenance-query",),
+    "core_news": ("data-provenance-query",),
+    "calendar": ("data-provenance-query",),
+    "stock_context": ("data-provenance-query",),
+    "stock_kline": ("data-provenance-query",),
+}
+_AREA_STOCK_SKILLS = {"stock_detail", "order_detail", "stock_context", "stock_kline"}
+_AREA_LIMITATIONS = {
+    "short_term": "短线大屏各面板自己的盘口异动、涨跌停、人气、板块关系、矩阵和新闻数据尚未接入问答。",
+    "desktop_stock": "个股工作台或K线弹窗只开放选中股票的本地研究数据；弹窗中的展示内容不会直接发送给模型。",
+}
+
 _ARG_KEYS = {
     "date", "start", "end", "code", "end_date", "top_n", "limit", "window",
     "direction", "statement_type", "namespace", "cache_type", "source", "frequency",
@@ -303,7 +358,7 @@ def _parse_json_object(text: str) -> dict[str, Any]:
     return parsed
 
 
-def _safe_page_context(page: str, filters: Any) -> dict[str, Any]:
+def _safe_page_context(page: str, filters: Any, area: Any = None) -> dict[str, Any]:
     page = page if page in _PAGE_TITLES else "features"
     active_filters: dict[str, str] = {}
     if isinstance(filters, str):
@@ -313,10 +368,32 @@ def _safe_page_context(page: str, filters: Any) -> dict[str, Any]:
     else:
         pairs = []
     for name, value in pairs:
-        name, value = str(name), str(value)
-        if name in _PAGE_CONTEXT_KEYS and value and len(value) <= 80:
-            active_filters[name] = value
-    return {"page": page, "title": _PAGE_TITLES[page], "filters": active_filters}
+        name, value = str(name), str(value).strip()
+        if name not in _PAGE_CONTEXT_KEYS or not value or len(value) > 80:
+            continue
+        if name in {"code", "stock"}:
+            code = normalize_code(value)
+            if code and re.fullmatch(r"\d{6}", code):
+                active_filters["code"] = code
+        elif name in {"date", "start", "end"}:
+            parsed = normalize_date(value)
+            if parsed:
+                active_filters[name] = parsed[0]
+        elif name == "section":
+            if re.fullmatch(r"[A-Za-z0-9_:-]{1,40}", value):
+                active_filters[name] = value
+        else:
+            cleaned = re.sub(r"[\x00-\x1f\x7f]", "", value)[:40]
+            if cleaned:
+                active_filters[name] = cleaned
+    area_id = str(area or "").strip()
+    area_title = (_AREA_CONTEXTS.get(page) or {}).get(area_id)
+    if not area_title and area_id in _AREA_CONTEXTS["desktop"]:
+        area_title = _AREA_CONTEXTS["desktop"][area_id]
+    context = {"page": page, "title": _PAGE_TITLES[page], "filters": active_filters}
+    if area_title:
+        context["area"] = {"id": area_id, "title": area_title}
+    return context
 
 
 def _available_functions(skills: tuple[str, ...]) -> list[dict[str, str]]:
@@ -438,8 +515,20 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
     model_key = models[0]
 
     scope = "all" if payload.get("scope") == "all" else "page"
-    context = _safe_page_context(str(payload.get("page") or "features"), payload.get("filters"))
+    context = _safe_page_context(
+        str(payload.get("page") or "features"), payload.get("filters"), payload.get("area")
+    )
     skills = ALL_SKILLS if scope == "all" else PAGE_SKILLS.get(context["page"], ())
+    area_id = (context.get("area") or {}).get("id")
+    if scope == "page" and area_id in _AREA_SKILLS:
+        skills = _AREA_SKILLS[area_id]
+    if (
+        scope == "page"
+        and context["filters"].get("code")
+        and (area_id not in _AREA_SKILLS or area_id in _AREA_STOCK_SKILLS)
+        and "stock-research-query" not in skills
+    ):
+        skills = (*skills, "stock-research-query")
     if not skills:
         return {
             "success": False,
@@ -450,7 +539,26 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
 
     history = _clean_history(payload.get("history"))
     functions = _available_functions(skills)
-    page_note = _PAGE_LIMITATIONS.get(context["page"])
+    page_notes = []
+    if context.get("area"):
+        if context["page"] == "short_term":
+            area_note = _AREA_LIMITATIONS["short_term"]
+            if context["area"]["id"] in _AREA_STOCK_SKILLS and context["filters"].get("code"):
+                area_note += "当前选中股票可查询已接入的日K、估值、财报与个股事实。"
+            else:
+                area_note += "当前区域仅能查询数据来源状态；请在个股档案或盘口事件详情中选中带六位代码的股票，再查询已接入的个股事实。"
+            page_notes.append(area_note)
+        elif context["area"]["id"] in {"stock_context", "stock_kline"}:
+            stock_note = _AREA_LIMITATIONS["desktop_stock"]
+            if not context["filters"].get("code"):
+                stock_note += "当前上下文没有有效股票代码，请补充六位代码。"
+            page_notes.append(stock_note)
+        else:
+            page_notes.append(_PAGE_LIMITATIONS.get(context["page"], ""))
+    else:
+        page_notes.append(_PAGE_LIMITATIONS.get(context["page"], ""))
+    page_notes = [note for note in page_notes if note]
+    page_note = " ".join(page_notes) or None
     try:
         ok, plan_text = _call_llm(_tool_plan_prompt(question, history, context, scope, functions, page_note), model_key)
     except Exception:  # noqa: BLE001

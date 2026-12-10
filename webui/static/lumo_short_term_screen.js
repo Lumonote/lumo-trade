@@ -16,7 +16,7 @@ await import(new URL("./lumo_short_term_scene.js?v="+document.getElementById("st
   const sourceNames={jinshi:"金十快讯",ths_news:"同花顺快讯",sina_news:"新浪财经",eastmoney_news:"东方财富",radar:"盘口异动",sectors:"板块资金",limits:"实际涨跌停",calendar:"财经与会议日程",popularity:"股吧人气排行"};
   const kindLabels={U:"涨停",D:"跌停",Z:"炸板",O:"跌停开板"};
   const EMPTY='<p class="st-empty">当前筛选暂无有效记录。缺失来源不会补成零值或编造消息。</p>';
-  let data=null,loadSequence=0,orderTimer=null,orderSequence=0,orderBusy=false,scrolling=true,graphKey="",focusSector="",drawerState=null,backStack=[];
+  let data=null,loadSequence=0,orderTimer=null,orderSequence=0,orderBusy=false,scrolling=true,graphKey="",focusSector="",drawerState=null,backStack=[],drawerReturnFocus=null;
   const scrollStates=new Map(),feedStates=new Map(),fieldRevisions=new Map(),arrivalGlows=new Map(),arrivalNodeTimers=new Map();let disposed=false,incomingUpdate=false,orderHydrated=false,sceneLayoutKey="";
   const feedConfig={radar:[60000,1600],news:[45000,4200],popularity:[180000,7800],sectors:[120000,11500],limits:[90000,17300]};
   const maps={};const pageSize=30;
@@ -222,13 +222,22 @@ await import(new URL("./lumo_short_term_scene.js?v="+document.getElementById("st
   function open(kind,id="",remember=true){
     if(!data)return;
     if(remember&&drawerState)backStack.push({...drawerState});
-    drawerState={kind,id,page:1,keyword:""};renderDrawer();if(!$("stDrawer").open)$("stDrawer").showModal();syncAllScroll();
+    const drawer=$("stDrawer"),wasOpen=drawer.open;if(!wasOpen)drawerReturnFocus=document.activeElement;
+    drawerState={kind,id,page:1,keyword:""};renderDrawer();if(!wasOpen){document.body.classList.add("st-drawer-open");$("stDrawerBackdrop").hidden=false;drawer.show();$("stDrawerClose").focus();}syncAllScroll();
   }
   function renderDrawer(){
     const {kind,id}=drawerState;const list=kind.startsWith("list:");const listKind=list?kind.slice(5):"";
     const titles={big_buys:"大单买入监控 · 已采集记录",big_sells:"大笔卖出监控 · 已采集记录",sectors:"全部板块异动",stocks:"全部个股异动",news:"全部来源消息",short_news:"短线快讯流 · 已排除核心",core_news:"当日核心消息 · 重大事实研判",calendar:"完整未来催化日程",limits:"实际涨跌停记录",limit_up:"当日涨停股票 · "+(data.limit_as_of||"待更新"),limit_down:"当日跌停股票 · "+(data.limit_as_of||"待更新"),hot_stocks:"股票热度排行 · 原始人气名次",popularity_rises:`人气快速攀升 · 当前${$("stRankCeiling").value==="999999"?"全部已覆盖":"前"+$("stRankCeiling").value+"名"} · 上升≥${$("stRankGain").value}名`};
     $("stDrawerEyebrow").textContent=list?"FULL DATA / 可检索与导出":kind==="sources"?"SOURCE / 数据时点与接口状态":"EVIDENCE / 关联记录与原始依据";
     $("stDrawerTitle").textContent=list?titles[listKind]:kind==="sources"?"所有数据来源":kind==="method"?"口径、覆盖与缺失":kind==="signal"?`${maps.sector.get(id.slice(0,id.lastIndexOf("|")))?.name||"板块"} · ${id.slice(id.lastIndexOf("|")+1)}依据`:maps[kind]?.get(id)?.name||maps[kind]?.get(id)?.title||"完整档案";
+    const drawer=$("stDrawer"),selected=maps[kind]?.get(id)||{},areaByKind={sector:"sector_detail",stock:"stock_detail",order:"order_detail",news:selected.is_core?"core_news":"short_news",event:"calendar",signal:"signal_matrix",sources:"news",method:"signal_matrix"};
+    const area=list?({sectors:"sector_radar",stocks:"stock_alerts",news:"news",short_news:"short_news",core_news:"core_news",calendar:"calendar",big_buys:"big_buys",big_sells:"big_sells",limits:"emotion",limit_up:"limit_up",limit_down:"limit_down",hot_stocks:"hot_stocks",popularity_rises:"popularity_rises"}[listKind]||"news"):(areaByKind[kind]||"signal_matrix");
+    drawer.dataset.agentArea=area;drawer.dataset.agentAreaTitle=list?(titles[listKind]||"当前列表"):($("stDrawerTitle").textContent||"当前详情");
+    drawer.dataset.agentCode=kind==="stock"?(selected.code||selected.stock_code||id):kind==="order"?(selected.code||selected.stock_code||selected.stockCode||""):"";
+    drawer.dataset.agentStock=kind==="stock"?(selected.name||selected.stock_name||""):kind==="order"?(selected.name||selected.stock_name||""):"";
+    drawer.dataset.agentBoard=kind==="sector"?(selected.code||id):kind==="signal"?id.slice(0,id.lastIndexOf("|")):"";
+    drawer.dataset.agentBoardName=kind==="sector"?(selected.name||""):kind==="signal"?(maps.sector.get(id.slice(0,id.lastIndexOf("|")))?.name||""):"";
+    drawer.dataset.agentDate=selected.date||selected.trade_date||selected.publish_date||selected.published_at||selected.occurred_at||$("stDate").value||"";
     let body;
     if(list)body=renderList(listKind);
     else if(kind==="sources")body=`<p>${esc(data.method)}</p>${(data.sources||[]).map(s=>`<div class="st-source-row"><strong>${esc(sourceNames[s.key]||s.key)}</strong><div>${esc(s.state)}<small>成功抓取 ${esc(dateText(s.fetched_at)||"未取得")}<br>最近尝试 ${esc(dateText(s.attempted_at||s.fetched_at)||"未取得")}<br>${esc(s.error||"")}</small></div></div>`).join("")||'<p>尚无独立更新记录，当前显示已有本地快照和已核验日程基线。</p>'}<h3>待补事项</h3><p>${esc(data.notes.join("\n")||"当前没有来源错误记录。")}</p>`;
@@ -301,6 +310,23 @@ await import(new URL("./lumo_short_term_scene.js?v="+document.getElementById("st
     const external=event.target.closest("[data-st-external]");if(external&&document.body.dataset.desktopMode==="1"){event.preventDefault();api("/api/open-url",{method:"POST",body:JSON.stringify({url:external.href})}).catch(e=>error(e.message));}
   });
   $("stDrawerClose").addEventListener("click",()=>$("stDrawer").close());$("stDrawer").addEventListener("close",()=>{drawerState=null;backStack=[];syncAllScroll();});
+  $("stDrawer").addEventListener("close",()=>{$("stDrawerBackdrop").hidden=true;});
+  $("stDrawer").addEventListener("close",()=>document.body.classList.remove("st-drawer-open"));
+  $("stDrawer").addEventListener("close",()=>{if(drawerReturnFocus?.isConnected)drawerReturnFocus.focus();drawerReturnFocus=null;});
+  $("stDrawerBackdrop").addEventListener("click",()=>$("stDrawer").close());
+  document.addEventListener("keydown",event=>{
+    const drawer=$("stDrawer");if(!drawer.open)return;
+    if(event.key==="Escape"){event.preventDefault();drawer.close();return;}
+    if(event.key!=="Tab")return;
+    const panel=$("lumoAgentPanel"),toggle=$("lumoAgentToggle"),selector="button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex='-1'])";
+    const candidates=[...drawer.querySelectorAll(selector),toggle,...(!panel||panel.hidden?[]:panel.querySelectorAll(selector))]
+      .filter(element=>element&&!element.hidden&&element.getClientRects().length);
+    if(!candidates.length)return;
+    const first=candidates[0],last=candidates[candidates.length-1],active=candidates.indexOf(document.activeElement);
+    if(active<0||event.shiftKey&&active===0||!event.shiftKey&&active===candidates.length-1){
+      event.preventDefault();(active<0?first:event.shiftKey?last:first).focus();
+    }
+  },true);
   $("stRankCeiling").addEventListener("change",()=>data&&render());$("stRankGain").addEventListener("change",()=>data&&render());
   for(const select of root.querySelectorAll("[data-st-sector-sort]")){select.title="交易热度按同日覆盖成分股雷达活跃度平均值；资金按展示净流入。最新数据日优先、缺值置后，两处同步排名。";select.addEventListener("change",()=>{for(const other of root.querySelectorAll("[data-st-sector-sort]"))other.value=select.value;if(!data)return;render(["sectors"],"ranking");const kind=sectorSort()==="heat"?"radar":"sectors";if(!data.historical)markFeed(kind,feedConfig[kind][0]/1000,{error:feedStates.get(kind)?.error});if(drawerState?.kind==="list:sectors")renderDrawer();});}
   $("stMethod").addEventListener("click",()=>open("method"));

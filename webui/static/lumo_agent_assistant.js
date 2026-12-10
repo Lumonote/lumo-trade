@@ -14,13 +14,38 @@
   if (!toggle || !panel || !form || !input || !messages) return;
 
   var currentPage = document.body.dataset.page || "features";
-  var context = { scope: "all", page: "features", title: "全部已接入数据集" };
+  var context = { scope: "all", page: "features", title: "全部已接入数据集", area: "" };
   var contextKey = "all";
   var history = [];
   var positionKey = "lumo-agent-pet-position";
   var drag = null;
   var suppressClick = false;
   var menuLinks = Array.prototype.slice.call(document.querySelectorAll("[data-agent-menu]"));
+  var shortTermAreas = [
+    [".st-sector-panel", "sector_radar", "板块异动雷达"],
+    [".st-emotion", "emotion", "当日封板情绪"],
+    [".st-stock-panel", "stock_alerts", "个股异动"],
+    [".st-scene-panel", "relation_scene", "短线关联态势"],
+    [".st-buy-panel", "big_buys", "大单买入监控"],
+    [".st-heat-panel", "hot_stocks", "股票热度排行"],
+    [".st-rapid-panel", "popularity_rises", "人气快速攀升"],
+    [".st-sell-panel", "big_sells", "大笔卖出监控"],
+    [".st-matrix-panel", "signal_matrix", "板块信号矩阵"],
+    [".st-news-panel", "news", "市场快讯流"]
+  ];
+  shortTermAreas.forEach(function (definition) {
+    var element = document.querySelector(definition[0]);
+    if (!element) return;
+    element.dataset.agentArea = definition[1];
+    element.dataset.agentAreaTitle = definition[2];
+  });
+  Array.prototype.forEach.call(document.querySelectorAll(".st-limit-panel"), function (element, index) {
+    element.dataset.agentArea = index === 0 ? "limit_up" : "limit_down";
+    element.dataset.agentAreaTitle = index === 0 ? "当日涨停股票" : "当日跌停股票";
+  });
+  var contextZones = Array.prototype.slice.call(document.querySelectorAll("[data-agent-area]"));
+  var shortTermDrawer = document.getElementById("stDrawer");
+  if (shortTermDrawer) contextZones.push(shortTermDrawer);
 
   function historyStorageKey(key) {
     return "lumo-agent-history:v2:" + key;
@@ -102,7 +127,7 @@
   function showWelcome() {
     var welcome = document.createElement("div");
     welcome.className = "lumo-agent-welcome";
-    welcome.textContent = "桌宠停在可查询的菜单上时优先查询该菜单；拖到其他位置即可查询全部已接入数据集。";
+    welcome.textContent = "桌宠停在菜单或面板上时优先该区域允许的只读数据；面板数据尚未接入时会说明范围。移到空白处可查询全部已接入数据集。";
     messages.appendChild(welcome);
   }
 
@@ -110,6 +135,36 @@
     messages.textContent = "";
     if (!history.length) return showWelcome();
     history.forEach(function (item) { appendMessage(item.role, item.content, item.evidence); });
+  }
+
+  function activeModalContext() {
+    var stockModal = document.getElementById("stockContextModal");
+    var klineModal = document.getElementById("klineModal");
+    var activeModal = stockModal && !stockModal.hidden ? stockModal : klineModal && !klineModal.hidden ? klineModal : null;
+    if (!activeModal) return null;
+    var areaElement = activeModal.querySelector("[data-agent-area]") || activeModal;
+    var modalTitle = activeModal.querySelector("#stockContextMeta, #klineModalTitle");
+    var text = modalTitle ? modalTitle.textContent || "" : "";
+    var codeMatch = text.match(/(?:^|\D)(\d{6})(?!\d)/);
+    var code = activeModal.dataset.agentCode || (codeMatch ? codeMatch[1] : "");
+    var activeGroup = stockModal && !stockModal.hidden
+      ? stockModal.querySelector("[data-suite-group][aria-pressed='true']")
+      : null;
+    var activeTab = stockModal && !stockModal.hidden
+      ? stockModal.querySelector("[data-suite-tab][aria-selected='true']")
+      : null;
+    var area = areaElement.dataset.agentArea || (activeModal === stockModal ? "stock_context" : "stock_kline");
+    var baseTitle = areaElement.dataset.agentAreaTitle || "个股上下文";
+    var moduleTitle = [code, activeGroup && activeGroup.textContent.trim(), activeTab && activeTab.textContent.trim()]
+      .filter(Boolean).join(" · ");
+    return {
+      code: code,
+      stock: activeModal.dataset.agentStock || code,
+      section: activeTab ? activeTab.dataset.suiteTab || "" : (activeGroup ? activeGroup.dataset.suiteGroup || "" : ""),
+      area: area,
+      areaTitle: moduleTitle ? baseTitle + " · " + moduleTitle : baseTitle,
+      element: areaElement
+    };
   }
 
   function pageFilters(targetPage) {
@@ -125,12 +180,25 @@
     });
     var shortTermDate = document.getElementById("stDate");
     if (!filters.date && shortTermDate && shortTermDate.value) filters.date = shortTermDate.value;
+    var modal = activeModalContext();
+    if (modal && context.area === modal.area) {
+      if (modal.code) filters.code = modal.code;
+      if (modal.stock) filters.stock = modal.stock;
+      if (modal.section) filters.section = modal.section;
+    }
+    if (shortTermDrawer && shortTermDrawer.open && context.area === shortTermDrawer.dataset.agentArea) {
+      if (shortTermDrawer.dataset.agentDate) filters.date = shortTermDrawer.dataset.agentDate;
+      if (shortTermDrawer.dataset.agentCode) filters.code = shortTermDrawer.dataset.agentCode;
+      if (shortTermDrawer.dataset.agentStock) filters.stock = shortTermDrawer.dataset.agentStock;
+      if (shortTermDrawer.dataset.agentBoard) filters.board = shortTermDrawer.dataset.agentBoard;
+      if (shortTermDrawer.dataset.agentBoardName) filters.board_name = shortTermDrawer.dataset.agentBoardName;
+    }
     return filters;
   }
 
   function renderContext() {
     if (context.scope === "page") {
-      contextLabel.textContent = "菜单优先 · " + context.title;
+      contextLabel.textContent = "当前优先 · " + context.title;
       contextBadge.classList.add("is-page");
       toggle.setAttribute("aria-label", "打开智能体桌宠，当前优先菜单：" + context.title);
       toggle.title = "当前优先：" + context.title + "；拖到其他位置切换全局模式";
@@ -143,27 +211,57 @@
     menuLinks.forEach(function (link) {
       link.classList.toggle("agent-context-active", context.scope === "page" && link.dataset.agentMenu === context.page);
     });
+    contextZones.forEach(function (zone) {
+      zone.classList.toggle("agent-context-active", context.scope === "page" && !!context.area && zone.dataset.agentArea === context.area);
+    });
   }
 
-  function setContext(link) {
-    var next = link ? {
+  function setContext(target) {
+    var isZone = target && target.hasAttribute("data-agent-area");
+    var next = target ? {
       scope: "page",
-      page: link.dataset.agentMenu || "features",
-      title: link.dataset.agentTitle || link.getAttribute("title") || "当前菜单"
-    } : { scope: "all", page: "features", title: "全部已接入数据集" };
-    var nextKey = next.scope === "page" ? "page:" + next.page : "all";
-    if (nextKey === contextKey) return;
+      page: isZone ? (target.dataset.agentPage || currentPage) : (target.dataset.agentMenu || "features"),
+      title: isZone
+        ? (target.dataset.agentAreaTitle || "当前模块")
+        : (target.dataset.agentTitle || target.getAttribute("title") || "当前菜单"),
+      area: isZone ? (target.dataset.agentArea || "") : ""
+    } : { scope: "all", page: "features", title: "全部已接入数据集", area: "" };
+    var modalContext = activeModalContext();
+    if (isZone && modalContext && target === modalContext.element) {
+      next.area = modalContext.area;
+      next.title = modalContext.areaTitle;
+    }
+    if (next.scope === "page" && ["stock_context", "stock_kline"].indexOf(next.area) >= 0 && modalContext) {
+      next.title = modalContext.areaTitle;
+      next.entity = modalContext.code;
+      if (next.area === "stock_context") next.section = modalContext.section;
+    }
+    if (next.scope === "page" && isZone && target === shortTermDrawer) {
+      next.section = target.dataset.agentCode || target.dataset.agentBoard || "";
+    }
+    var nextKey = next.scope === "page"
+      ? "page:" + next.page + (next.area ? ":" + next.area : "") + (next.section ? ":" + next.section : "") + (next.entity ? ":" + next.entity : "")
+      : "all";
+    var keyChanged = nextKey !== contextKey;
     context = next;
-    contextKey = nextKey;
-    history = readHistory(contextKey);
+    if (keyChanged) {
+      contextKey = nextKey;
+      history = readHistory(contextKey);
+    }
     renderContext();
-    renderHistory();
+    if (keyChanged) renderHistory();
   }
 
-  function menuUnderPet() {
+  function contextUnderPet() {
     var rect = toggle.getBoundingClientRect();
     var x = rect.left + rect.width / 2;
     var y = rect.top + rect.height / 2;
+    for (var zoneIndex = contextZones.length - 1; zoneIndex >= 0; zoneIndex -= 1) {
+      var zone = contextZones[zoneIndex];
+      if (zone === shortTermDrawer && (!zone.open || !zone.dataset.agentArea)) continue;
+      var zoneBounds = zone.getBoundingClientRect();
+      if (zoneBounds.width > 0 && zoneBounds.height > 0 && x >= zoneBounds.left && x <= zoneBounds.right && y >= zoneBounds.top && y <= zoneBounds.bottom) return zone;
+    }
     for (var i = 0; i < menuLinks.length; i += 1) {
       var menu = menuLinks[i];
       var bounds = menu.getBoundingClientRect();
@@ -172,7 +270,14 @@
     return null;
   }
 
-  function updateContextFromPosition() { setContext(menuUnderPet()); }
+  function updateContextFromPosition() { setContext(contextUnderPet()); }
+
+  function updateContextFromOverlay() {
+    var modal = activeModalContext();
+    if (modal) return setContext(modal.element);
+    if (shortTermDrawer && shortTermDrawer.open && shortTermDrawer.dataset.agentArea) return setContext(shortTermDrawer);
+    updateContextFromPosition();
+  }
 
   function savePosition() {
     try {
@@ -293,7 +398,11 @@
     var question = input.value.trim();
     if (!question || submit.disabled) return;
     var requestKey = contextKey;
-    var requestContext = { scope: context.scope, page: context.page };
+    var requestContext = {
+      scope: context.scope,
+      page: context.page,
+      area: context.scope === "page" ? context.area : ""
+    };
     var priorHistory = history.slice(-8);
     appendMessage("user", question);
     history.push({ role: "user", content: question });
@@ -311,6 +420,7 @@
           question: question,
           scope: requestContext.scope,
           page: requestContext.scope === "page" ? requestContext.page : "features",
+          area: requestContext.area,
           filters: requestContext.scope === "page" ? pageFilters(requestContext.page) : {},
           history: priorHistory
         })
@@ -359,6 +469,27 @@
     if (!panel.hidden) positionPanel();
   });
   window.addEventListener("scroll", updateContextFromPosition, true);
+
+  ["stockContextModal", "klineModal"].forEach(function (id) {
+    var modal = document.getElementById(id);
+    if (modal) new MutationObserver(updateContextFromOverlay).observe(modal, {
+      attributes: true,
+      attributeFilter: ["hidden", "data-agent-code", "data-agent-stock"]
+    });
+  });
+  if (shortTermDrawer) {
+    new MutationObserver(updateContextFromOverlay).observe(shortTermDrawer, {
+      attributes: true,
+      attributeFilter: ["open", "data-agent-area", "data-agent-area-title", "data-agent-code", "data-agent-stock", "data-agent-board", "data-agent-board-name", "data-agent-date"]
+    });
+    shortTermDrawer.addEventListener("close", updateContextFromOverlay);
+  }
+  var stockContextModal = document.getElementById("stockContextModal");
+  if (stockContextModal) new MutationObserver(updateContextFromOverlay).observe(stockContextModal, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-pressed", "aria-selected"]
+  });
 
   history = readHistory(contextKey);
   renderContext();

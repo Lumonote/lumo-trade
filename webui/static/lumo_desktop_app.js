@@ -10,6 +10,8 @@ const page=document.body.dataset.page,$=t=>document.querySelector(t),OPPORTUNITY
   closeOtherStockModals("#stockContextModal");
   const modal = $("#stockContextModal");
   modal.hidden = false;
+  modal.dataset.agentCode = code;
+  modal.dataset.agentStock = t.stock_name || t.stockName || code;
   modal.setAttribute("aria-hidden", "false");
   syncModalOpenState();
   $("#stockContextTitle").textContent = stockDisplayName({code, name: t.stock_name || t.stockName || ""});
