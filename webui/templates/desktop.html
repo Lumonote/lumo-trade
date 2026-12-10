@@ -10,6 +10,9 @@
     <link rel="stylesheet" href="/static/lumo_operations.css?v={{ asset_v('lumo_operations.css') }}" />
     <link rel="stylesheet" href="/static/lumo_price_chart.css?v={{ asset_v('lumo_price_chart.css') }}" />
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
+    {% if assistant_enabled %}
+    <link rel="stylesheet" href="/static/lumo_agent_assistant.css?v={{ asset_v('lumo_agent_assistant.css') }}" />
+    {% endif %}
     {% if active_page == 'stock_journal' %}
     <link rel="stylesheet" href="/static/lumo_stock_journal.css?v={{ asset_v('lumo_stock_journal.css') }}" />
     {% endif %}
@@ -33,7 +36,7 @@
           <p class="brand-note">智能投研控制台</p>
         </div>
         <nav class="nav" aria-label="桌面导航">
-          <a class="market-cloud-menu {% if active_page == 'market_cloud' %}active{% endif %}" href="/desktop/market_cloud" data-short="云" title="大盘云图">
+          <a class="market-cloud-menu {% if active_page == 'market_cloud' %}active{% endif %}" href="/desktop/market_cloud" data-agent-menu="market_cloud" data-agent-title="大盘云图" data-short="云" title="大盘云图">
             <span class="market-cloud-visual" aria-hidden="true">
               <span class="market-cloud-orb"></span>
               <span class="market-cloud-points">
@@ -49,7 +52,7 @@
           </a>
           {% for key, meta in pages.items() %}
           {% if key != 'market_cloud' %}
-          <a class="{% if key == active_page %}active{% endif %}" href="/desktop/{{ key }}" data-short="{{ meta.title[:1] }}" title="{{ meta.title }}">
+          <a class="{% if key == active_page %}active{% endif %}" href="/desktop/{{ key }}" {% if key != 'about' %}data-agent-menu="{{ key }}" data-agent-title="{{ meta.title }}" {% endif %}data-short="{{ meta.title[:1] }}" title="{{ meta.title }}">
             <span>{{ meta.title }}</span>
           </a>
           {% endif %}
@@ -1781,6 +1784,10 @@
       </div>
     </div>
 
+    {% if assistant_enabled %}
+    {% include 'agent_assistant_panel.html' %}
+    <script src="/static/lumo_agent_assistant.js?v={{ asset_v('lumo_agent_assistant.js') }}"></script>
+    {% endif %}
     <script src="/static/lumo_desktop_shell.js"></script>
     <script src="/static/provider_context_menu.js"></script>
     <script src="/static/lumo_open_external.js?v={{ asset_v('lumo_open_external.js') }}"></script>

@@ -1,0 +1,32 @@
+<button id="lumoAgentToggle" class="lumo-agent-toggle" type="button" aria-expanded="false" aria-controls="lumoAgentPanel" aria-label="打开智能体桌宠" title="拖动桌宠到可查询的菜单上可优先询问该菜单；其他位置使用全局数据">
+  <span class="lumo-agent-pet-orbit" aria-hidden="true"><span class="lumo-agent-pet-core">✦</span></span>
+  <span class="lumo-agent-pet-label">Lumo</span>
+</button>
+<aside id="lumoAgentPanel" class="lumo-agent-panel" role="dialog" aria-modal="false" aria-labelledby="lumoAgentTitle" hidden>
+  <header class="lumo-agent-header">
+    <div>
+      <span class="lumo-agent-eyebrow">LUMO DATA ASSISTANT</span>
+      <h2 id="lumoAgentTitle">业务数据问答</h2>
+      <p>只读查询已接入数据，并标注来源与日期</p>
+    </div>
+    <div class="lumo-agent-actions">
+      <button id="lumoAgentClear" type="button" title="清空当前范围对话">清空</button>
+      <button id="lumoAgentClose" type="button" aria-label="关闭智能问答">×</button>
+    </div>
+  </header>
+  <div class="lumo-agent-context" role="status" aria-live="polite">
+    <span class="lumo-agent-context-dot" aria-hidden="true"></span>
+    <span id="lumoAgentContext">全局模式 · 全部已接入数据集</span>
+  </div>
+  <div id="lumoAgentMessages" class="lumo-agent-messages" aria-live="polite" aria-relevant="additions text">
+    <div class="lumo-agent-welcome">桌宠停在可查询的菜单上时优先查询该菜单；拖到其他位置即可查询全部已接入数据集。</div>
+  </div>
+  <form id="lumoAgentForm" class="lumo-agent-form">
+    <label class="lumo-agent-input-label" for="lumoAgentQuestion">输入问题</label>
+    <textarea id="lumoAgentQuestion" rows="3" maxlength="1200" placeholder="例如：600519 最近的日线和资金流情况？" required></textarea>
+    <div class="lumo-agent-submit-row">
+      <span>Enter 发送 · Shift+Enter 换行</span>
+      <button id="lumoAgentSubmit" class="button" type="submit">查询</button>
+    </div>
+  </form>
+</aside>

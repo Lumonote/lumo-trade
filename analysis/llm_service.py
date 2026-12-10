@@ -253,7 +253,7 @@ class OpenAIProvider(LLMProvider):
                 data = {
                     "model": model_id,
                     "messages": [
-                        {"role": "system", "content": "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
+                        {"role": "system", "content": model_config.get("system_prompt") or "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
                         {"role": "user", "content": prompt}
                     ],
                     "max_tokens": min(max_tokens, model_config.get('max_tokens', 4096)),
@@ -355,7 +355,7 @@ class DashScopeProvider(LLMProvider):
                 "model": model_id,
                 "input": {
                     "messages": [
-                        {"role": "system", "content": "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
+                        {"role": "system", "content": model_config.get("system_prompt") or "你是一位资深的股票分析师，擅长技术分析、基本面分析和市场研判。"},
                         {"role": "user", "content": prompt}
                     ]
                 },
@@ -657,7 +657,14 @@ class LLMAnalyzer:
         if not prompt:
             return False, "prompt 为空", None
         try:
-            ok, text, usage = self._call_provider_raw(prompt, model_full_key, max_tokens=3000)
+            system_prompt = (payload or {}).get("system_prompt")
+            if system_prompt:
+                ok, text, usage = self._call_provider_raw(
+                    prompt, model_full_key, max_tokens=3000,
+                    system_prompt=str(system_prompt),
+                )
+            else:
+                ok, text, usage = self._call_provider_raw(prompt, model_full_key, max_tokens=3000)
         except Exception as exc:  # noqa: BLE001
             return False, f"LLM 调用异常：{exc}", None
         tokens: Optional[int] = None
@@ -673,6 +680,7 @@ class LLMAnalyzer:
         prompt: str,
         model_full_key: Optional[str],
         max_tokens: int = 3000,
+        system_prompt: Optional[str] = None,
     ) -> Tuple[bool, str, Optional[Dict]]:
         """Provider-agnostic raw call returning (success, text, usage_dict_or_None).
 
@@ -701,6 +709,10 @@ class LLMAnalyzer:
             return False, f"模型 {provider_name}/{model_key} 未配置", None
         if not model_cfg.get('api_key'):
             return False, f"模型 {provider_name}/{model_key} 未配置 API Key", None
+
+        if system_prompt:
+            # Do not mutate the cached model configuration shared with normal stock analysis.
+            model_cfg = {**model_cfg, "system_prompt": system_prompt}
 
         try:
             result = provider.call_api(prompt, model_cfg, max_tokens=max_tokens)

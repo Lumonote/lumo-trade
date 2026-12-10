@@ -1,0 +1,90 @@
+.lumo-agent-toggle {
+  position: fixed;
+  z-index: 1200;
+  right: 24px;
+  bottom: 22px;
+  box-sizing: border-box;
+  display: grid;
+  width: 66px;
+  height: 66px;
+  place-items: center;
+  border: 1px solid rgba(143, 197, 255, .48);
+  border-radius: 50%;
+  padding: 5px;
+  color: #f4f8ff;
+  background: radial-gradient(circle at 34% 24%, #537fca, #243a70 68%, #172548);
+  box-shadow: 0 10px 32px rgba(8, 22, 48, .42), inset 0 1px 0 rgba(255, 255, 255, .18);
+  font: inherit;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.lumo-agent-toggle:hover { border-color: rgba(177, 220, 255, .88); box-shadow: 0 12px 36px rgba(8, 22, 48, .5), 0 0 22px rgba(89, 164, 255, .24); }
+.lumo-agent-toggle:focus-visible { outline: 3px solid rgba(130, 190, 255, .76); outline-offset: 3px; }
+.lumo-agent-toggle.is-dragging { z-index: 1300; cursor: grabbing; transform: scale(1.08); }
+.lumo-agent-pet-orbit { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid rgba(191, 226, 255, .5); border-radius: 50%; background: rgba(157, 205, 255, .13); box-shadow: 0 0 16px rgba(109, 187, 255, .36); }
+.lumo-agent-pet-core { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(145deg, #7ed5ff, #667dff 72%); box-shadow: inset 0 1px 4px rgba(255, 255, 255, .6); font-size: 16px; line-height: 1; }
+.lumo-agent-pet-label { position: absolute; right: -5px; bottom: -5px; border: 1px solid rgba(195, 217, 255, .38); border-radius: 999px; padding: 2px 6px; color: #e8f2ff; background: #1b2d53; font: 700 9px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: .04em; }
+.lumo-agent-panel[hidden] { display: none !important; }
+.lumo-agent-panel {
+  position: fixed;
+  z-index: 1201;
+  left: 24px;
+  top: 24px;
+  display: flex;
+  width: min(440px, calc(100vw - 32px));
+  height: min(690px, calc(100vh - 130px));
+  min-height: 390px;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(137, 167, 211, .27);
+  border-radius: 18px;
+  color: #e8effa;
+  background: #111a29;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .46);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.lumo-agent-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid rgba(157, 182, 216, .14);
+  background: radial-gradient(ellipse at 12% 0, rgba(65, 117, 189, .2), transparent 70%);
+}
+.lumo-agent-eyebrow { color: #88b9f2; font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+.lumo-agent-header h2 { margin: 4px 0 1px; color: #f3f7ff; font-size: 17px; }
+.lumo-agent-header p { margin: 0; color: #91a1b9; font-size: 11px; }
+.lumo-agent-actions { display: flex; align-items: center; gap: 8px; }
+.lumo-agent-actions button { border: 0; color: #aabbd1; background: transparent; font: inherit; cursor: pointer; }
+.lumo-agent-actions button:hover { color: #fff; }
+.lumo-agent-actions #lumoAgentClose { font-size: 24px; line-height: 1; }
+.lumo-agent-context { display: flex; align-items: center; gap: 8px; min-height: 34px; margin: 10px 16px 0; border: 1px solid rgba(150, 175, 209, .16); border-radius: 8px; padding: 5px 10px; color: #aebed3; background: rgba(255, 255, 255, .025); font-size: 11px; }
+.lumo-agent-context-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #71839c; box-shadow: 0 0 0 3px rgba(113, 131, 156, .12); }
+.lumo-agent-context.is-page { border-color: rgba(106, 165, 242, .35); color: #d8eaff; background: rgba(56, 112, 190, .12); }
+.lumo-agent-context.is-page .lumo-agent-context-dot { background: #70b8ff; box-shadow: 0 0 0 3px rgba(112, 184, 255, .14); }
+.lumo-agent-messages { display: flex; flex: 1; flex-direction: column; gap: 12px; overflow-y: auto; padding: 16px; }
+.lumo-agent-welcome { margin: auto 8px; color: #94a5bc; text-align: center; font-size: 13px; }
+.lumo-agent-message { max-width: 94%; border-radius: 12px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lumo-agent-message.user { align-self: flex-end; color: #eff6ff; background: #263e61; }
+.lumo-agent-message.assistant { align-self: flex-start; color: #dce6f4; background: #1a2638; }
+.lumo-agent-message.error { border: 1px solid rgba(239, 138, 138, .24); color: #ffc5c5; }
+.lumo-agent-message-label { margin-bottom: 4px; color: #8ea2bf; font-size: 10px; font-weight: 700; }
+.lumo-agent-evidence { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(157, 182, 216, .13); color: #9cafc7; font-size: 10px; }
+.lumo-agent-evidence-row { overflow-wrap: anywhere; }
+.lumo-agent-evidence-row b { color: #b9d2f2; font-weight: 700; }
+.lumo-agent-form { padding: 12px 16px 15px; border-top: 1px solid rgba(157, 182, 216, .14); background: rgba(5, 11, 20, .26); }
+.lumo-agent-input-label { display: block; margin-bottom: 5px; color: #9aacc4; font-size: 11px; }
+.lumo-agent-form textarea { box-sizing: border-box; display: block; width: 100%; resize: vertical; border: 1px solid rgba(153, 179, 215, .24); border-radius: 10px; outline: none; padding: 10px 11px; color: #eaf1fb; background: #0d1522; font: inherit; font-size: 13px; }
+.lumo-agent-form textarea:focus { border-color: #6095d7; box-shadow: 0 0 0 3px rgba(75, 133, 205, .13); }
+.lumo-agent-form textarea::placeholder { color: #65768d; }
+.lumo-agent-submit-row { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; }
+.lumo-agent-submit-row span { color: #71839c; font-size: 10px; }
+.lumo-agent-submit-row button { border: 0; border-radius: 8px; padding: 7px 16px; color: #fff; background: #3776bd; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.lumo-agent-submit-row button:disabled { opacity: .6; cursor: wait; }
+.nav a.agent-context-active { outline: 2px solid rgba(112, 184, 255, .78); outline-offset: 2px; box-shadow: 0 0 18px rgba(83, 158, 244, .2); }
+@media (max-width: 600px) {
+  .lumo-agent-toggle { right: 14px; bottom: 14px; width: 60px; height: 60px; }
+  .lumo-agent-panel { left: 8px; top: 8px; width: calc(100vw - 16px); height: min(680px, calc(100vh - 16px)); }
+}

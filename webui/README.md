@@ -2,7 +2,7 @@
 
 Lumo Trade 的本地投研界面，涵盖大盘研究、机会发现、个股分析、模拟盘与股票日记，并保留可选的 Kronos 模型预测控制台。
 
-当前发布版本为 `v2.1.9`（2026-12-05）；完整变更见 [CHANGELOG](../CHANGELOG.md)，安装与打包说明见 [根目录 README](../README.md)。
+当前开发版本为 `v2.2.0`（2026-12-10）；完整变更见 [CHANGELOG](../CHANGELOG.md)，安装与打包说明见 [根目录 README](../README.md)。
 
 ## ✨ Features
 
@@ -14,6 +14,7 @@ Lumo Trade 的本地投研界面，涵盖大盘研究、机会发现、个股分
 - **Quant model panel**: Shows current opportunity-discovery model triggers and model heat distribution
 - **Report center**: Opens generated opportunity, batch, single-stock and major-positive-news reports
 - **Real market overview**: Displays provider-backed index quotes when available; unavailable quotes are shown explicitly
+- **LLM business-data assistant**: After enabling a model with an API key, a draggable floating assistant pet appears on desktop menu pages and the short-term screen. It defaults to all connected datasets; when placed over a supported sidebar menu, it prioritizes that menu's read-only query skills, then returns to global mode when moved away. Answers include source, actual data date, coverage and limitations. Journal text, futures details, paper-trading ledgers and report bodies are not connected yet.
 - **大盘体检与宏观研究**：七维压力、跨市场及金融衍生品、板块深度、融资风险、参与者资金、广度估值、涨跌停、指标关系网络与宏观股市联动；保留观测时点与缺失状态。
 - **盈利收益率与资金成本**：在宏观经济页比较五个指数的盈利收益率与中国十年期国债收益率，展示利差、历史分位和确认穿越；参考线用于描述比较关系，不生成目标价。
 - **条件选股**：组合筛选、底部埋伏三档、24 种形态标签、实际命中依据及本地日线缓存。
@@ -78,6 +79,24 @@ v2.1.9 新增与扩展页面（更改端口时使用对应服务地址）：
 | 短线大屏 | `/desktop/short_term`，也可使用右上角“短线大屏”按钮 |
 | 股票日记 | `/desktop/stock_journal` |
 
+## 业务数据智能体
+
+在“后台配置”启用一个已配置 API Key 的 LLM 模型后，桌面菜单页和短线大屏会显示可拖动的悬浮桌宠。默认范围为全部已接入数据集；把桌宠停在支持查询的侧栏菜单上时，自动优先该菜单的业务上下文，移到菜单以外则恢复全局模式。点击桌宠可打开问答面板，面板会显示当前范围；桌宠位置会在本机浏览器会话间保留。问答使用只读查询工具，并在回答下列出实际数据日期、来源、覆盖和限制。
+
+接口为 `POST /api/agent/query`，请求体示例：
+
+```json
+{
+  "question": "最近一个交易日的指数和市场宽度如何？",
+  "scope": "page",
+  "page": "market_health",
+  "filters": {"section": "breadth"},
+  "history": []
+}
+```
+
+`scope` 可取 `page` 或 `all`。前者只允许当前页面映射的查询技能，后者允许全部六类已接入技能。最近对话和只读查询结果会发送给当前启用的 LLM 用于规划与总结；API Key 不会写入提示词。股票日记正文、期指合约明细、模拟盘台账和报告正文目前不在该接口范围内。
+
 ## 🖥️ Desktop Shell
 
 The desktop package now uses Tauri as the native shell and reuses the Robyn Web UI as a local backend.
@@ -90,7 +109,7 @@ npm run desktop:build
 
 The Tauri entry opens `/desktop/features`, which keeps the stock-analysis workflow on one complete page.
 The sidebar pages remain as focused shortcuts for overview, opportunities, workbench, pattern search, settings, and reports.
-大盘体检、条件选股和股票日记也有独立侧栏入口。发布 tag 使用 `v2.1.9`，桌面 bundle 版本独立维护，当前为 `1.1.6`。
+大盘体检、条件选股和股票日记也有独立侧栏入口。开发分支为 `v2.2.0`，桌面 bundle 版本独立维护，当前为 `1.1.7`。
 
 ## 📋 Usage Steps
 

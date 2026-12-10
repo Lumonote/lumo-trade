@@ -3,6 +3,13 @@
 本文件记录安装包的升级内容、兼容性与发布流程，由 `packaging/version.json` 的 `notes_file` 引用。
 完整功能变更见 [CHANGELOG](../CHANGELOG.md)，安装和运行方法见 [README](../README.md#快速开始)。
 
+## v2.2.0 · 2026-12-10
+
+开发分支为 `v2.2.0`，桌面 bundle 版本为 `1.1.7`。
+
+- LLM 启用且配置 API Key 后，桌面菜单和短线大屏提供可拖动的悬浮智能体桌宠；默认查询全部已接入数据集，停在支持查询的侧栏菜单上时自动优先该菜单，移开后恢复全局模式。
+- 查询计划仅能调用现有六类只读技能，回答附实际数据日期、来源、覆盖及缺失说明；日记正文、期指明细、模拟盘台账和报告正文尚未接入。
+
 ## v2.1.9 · 2026-12-05
 
 发布标签为 `v2.1.9`，桌面 bundle 版本为 `1.1.6`，后端使用 Robyn，CI 默认打包 `lite` 依赖。
@@ -26,8 +33,7 @@
 
 ## 版本与产物约定
 
-Git 发布标签（`v2.1.9`）和桌面 bundle（`1.1.6`）是独立版本。本次沿用既有 bundle 版本，
-因此安装包文件名仍含 `1.1.6`；应以所在 Release 的标签区分源码版本。
+Git 发布分支/标签版本与桌面 bundle（`1.1.7`）独立维护；安装包文件名使用 bundle 版本，应以对应的 Git 发布标签区分源码版本。
 如需调整 bundle，须同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、
 `src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 和 `packaging/version.json`。
 
