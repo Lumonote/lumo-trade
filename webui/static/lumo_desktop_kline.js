@@ -76,7 +76,9 @@ async function openStockKlineModal(code, legacyLimit, options={}) {
   if (!code || !host) return;
   const slot=desktopKline.modal, revision=++slot.revision, name=options.stockName || options.name || '';
   slot.data=null; slot.context=null;
-  closeOtherStockModals('#klineModal'); host.hidden=false; host.setAttribute('aria-hidden','false'); syncModalOpenState();
+  closeOtherStockModals('#klineModal'); host.hidden=false;
+  host.dataset.agentCode=code; host.dataset.agentStock=name || code;
+  host.setAttribute('aria-hidden','false'); syncModalOpenState();
   $('#klineModalTitle').textContent=`${name} ${code} 股票K线与分析`;
   for(const id of ['klineModalSource','klineModalVolume','klineModalRange']) $('#'+id).textContent='—';
   $('#klineModalMeta').textContent='读取中…'; $('#klineModalChart').textContent='K线读取中…';

@@ -75,6 +75,160 @@ def test_current_menu_rejects_tool_outside_page_skill_allowlist(monkeypatch, tmp
     assert "未授权" in payload["error"]
 
 
+def test_short_term_panel_area_restricts_page_skills(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return True, json.dumps({"calls": [{
+            "skill": "market-overview-query",
+            "function": "index_daily",
+            "arguments": {},
+        }], "clarification": ""})
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "这个板块的指数最近如何？",
+        "scope": "page",
+        "page": "short_term",
+        "area": "sector_radar",
+    })
+
+    assert status == 422
+    assert "未授权" in payload["error"]
+    assert '"data-provenance-query"' in prompts[0]
+    assert '"market-overview-query"' not in prompts[0]
+    assert payload["page"]["area"]["id"] == "sector_radar"
+
+
+def test_selected_stock_area_allows_only_stock_research_and_provenance(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    monkeypatch.setitem(
+        assistant.REGISTRY["stock-research-query"],
+        "financial_statements",
+        lambda _args: {
+            "skill": "stock-research-query",
+            "function": "financial_statements",
+            "status": "no_data",
+            "data_nature": "not_available",
+            "as_of": {},
+            "source": "financial_statement",
+            "coverage": {"rows": 0},
+            "data": [],
+            "limitations": [],
+        },
+    )
+    replies = iter([
+        (True, json.dumps({"calls": [{
+            "skill": "stock-research-query",
+            "function": "financial_statements",
+            "arguments": {"code": "600519"},
+        }], "clarification": ""})),
+        (True, "本地尚无该股票财报缓存。"),
+    ])
+
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return next(replies)
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "查看这只股票的财报",
+        "scope": "page",
+        "page": "short_term",
+        "area": "stock_detail",
+        "filters": {"code": "600519", "date": "2026-06-02"},
+    })
+
+    assert status == 200
+    assert payload["page"]["filters"] == {"code": "600519", "date": "2026-06-02"}
+    assert '"stock-research-query"' in prompts[0]
+    assert '"market-overview-query"' not in prompts[0]
+    assert '"capital-flow-query"' not in prompts[0]
+
+
+def test_stock_area_does_not_grant_research_for_invalid_code(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return True, json.dumps({"calls": [{
+            "skill": "stock-research-query",
+            "function": "financial_statements",
+            "arguments": {"code": "600519"},
+        }], "clarification": ""})
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "查这只股票的财报",
+        "scope": "page",
+        "page": "short_term",
+        "area": "stock_detail",
+        "filters": {"code": "不是股票代码"},
+    })
+
+    assert status == 422
+    assert "未授权" in payload["error"]
+    assert '"stock-research-query"' not in prompts[0]
+
+
+def test_desktop_stock_modal_is_limited_to_selected_stock(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return True, json.dumps({"calls": [{
+            "skill": "market-overview-query",
+            "function": "market_breadth",
+            "arguments": {},
+        }], "clarification": ""})
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "当前市场宽度如何？",
+        "scope": "page",
+        "page": "features",
+        "area": "stock_context",
+        "filters": {"code": "600519", "section": "trend"},
+    })
+
+    assert status == 422
+    assert "未授权" in payload["error"]
+    assert '"stock-research-query"' in prompts[0]
+    assert '"market-overview-query"' not in prompts[0]
+
+
+def test_unknown_area_keeps_existing_page_allowlist(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return True, json.dumps({"calls": [], "clarification": "超出范围"})
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "指数如何？",
+        "scope": "page",
+        "page": "market_health",
+        "area": "not-registered",
+    })
+
+    assert status == 200
+    assert '"market-overview-query"' in prompts[0]
+
+
 def test_all_scope_allows_registered_tools_from_other_menus(monkeypatch, tmp_path):
     monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
     monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
