@@ -16,7 +16,7 @@ _PASS_FIELDS = ("great_divide_override", "risks", "panel_insights", "buy_zones",
 
 
 def _default_llm_caller(prompt: str) -> Tuple[bool, str]:
-    """默认 caller：薄封装既有 LLMAnalyzer（用 requests 调 DeepSeek）。无 key 时返回 (False, 原因)。"""
+    """默认 caller：薄封装既有 LLMAnalyzer，使用用户启用的模型配置。无 key 时返回 (False, 原因)。"""
     from analysis.llm_service import LLMAnalyzer
     ok, text, _tokens = LLMAnalyzer().interpret_stock_markdown({"prompt": prompt})
     return bool(ok), str(text)

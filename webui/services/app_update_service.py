@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import ssl
 import subprocess
 import urllib.error
 import urllib.request
@@ -153,6 +154,21 @@ def _release_installers(assets: Any, system: str, machine: str) -> list[dict[str
     return candidates
 
 
+def _github_ssl_context() -> ssl.SSLContext:
+    """Use system trust roots plus certifi roots in packaged desktop builds."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+    except ImportError:
+        return context
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
+def _open_github_url(request: urllib.request.Request, timeout: int):
+    return urllib.request.urlopen(request, timeout=timeout, context=_github_ssl_context())
+
+
 def _fetch_latest_release(opener: Callable[..., Any] | None = None) -> dict[str, Any]:
     request = urllib.request.Request(
         LATEST_RELEASE_API,
@@ -162,7 +178,7 @@ def _fetch_latest_release(opener: Callable[..., Any] | None = None) -> dict[str,
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    open_url = opener or urllib.request.urlopen
+    open_url = opener or _open_github_url
     try:
         with open_url(request, timeout=8) as response:
             payload = response.read(1_500_001)

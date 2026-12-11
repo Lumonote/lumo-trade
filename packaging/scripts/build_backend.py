@@ -54,6 +54,7 @@ _LITE_BUILD_REQUIREMENTS = (
     ("matplotlib", "matplotlib>=3.9.0"),
     ("tqdm", "tqdm"),
     ("requests", "requests>=2.31.0"),
+    ("certifi", "certifi"),
     ("httpx", "httpx>=0.27.0"),
     ("aiohttp", "aiohttp>=3.11.0"),
     ("bs4", "beautifulsoup4"),

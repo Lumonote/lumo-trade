@@ -2,8 +2,20 @@ from __future__ import annotations
 
 import io
 import json
+import ssl
 
-from webui.services.app_update_service import check_app_update, parse_release_version
+from webui.services.app_update_service import (
+    _github_ssl_context,
+    check_app_update,
+    parse_release_version,
+)
+
+
+def test_github_ssl_context_keeps_certificate_verification_enabled():
+    context = _github_ssl_context()
+
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
 
 
 def _opener_for(release):
