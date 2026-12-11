@@ -337,21 +337,93 @@ def test_save_llm_settings_without_providers_keeps_legacy_behavior(tmp_path, mon
     assert saved["api_keys"]["DeepSeek官方"] == "sk-legacy"
 
 
-def test_settings_payload_exposes_eight_provider_presets_and_protocols(tmp_path, monkeypatch):
+def test_settings_payload_exposes_one_default_provider_and_supported_protocols(tmp_path, monkeypatch):
     service, _ = _provider_only_service(tmp_path, monkeypatch)
 
     llm = service.settings_payload()["llm"]
 
-    assert [preset["id"] for preset in llm["provider_presets"]] == [
-        "openai", "anthropic", "google", "deepseek", "qwen", "zhipu", "moonshot", "minimax"
-    ]
+    assert [preset["id"] for preset in llm["provider_presets"]] == ["deepseek"]
+    assert len(llm["providers"]) == 1
+    assert llm["providers"][0]["name"] == "DeepSeek官方"
     assert {protocol["value"] for protocol in llm["protocols"]} == {
         "openai_chat", "openai_responses", "anthropic_messages", "gemini_interactions",
         "gemini_generate_content", "dashscope"
     }
-    google = next(preset for preset in llm["provider_presets"] if preset["id"] == "google")
-    assert google["protocol"] == "gemini_interactions"
-    assert google["endpoint"] == "/interactions"
+    deepseek = llm["provider_presets"][0]
+    assert deepseek["protocol"] == "openai_chat"
+    assert deepseek["model_key"] == "DeepSeek-V4"
+
+
+def test_settings_payload_hides_legacy_models_and_saving_removes_them(tmp_path, monkeypatch):
+    service, user = _provider_only_service(tmp_path, monkeypatch)
+    provider_config = {
+        "providers": {
+            "LegacyProvider": {
+                "enabled": True,
+                "base_url": "https://legacy.example.test",
+                "models": {"OldModel": {"model_id": "old-model"}},
+            },
+            "DeepSeek官方": {
+                "enabled": True,
+                "base_url": "https://api.deepseek.com",
+                "models": {"DeepSeek-V4": {"model_id": "deepseek-v4-pro"}},
+            },
+        }
+    }
+    (service.project_config_dir / "llm_provider_config.json").write_text(
+        json.dumps(provider_config, ensure_ascii=False), encoding="utf-8"
+    )
+    (service.project_config_dir / "llm_config.json").write_text(
+        json.dumps({
+            "enabled_models": ["LegacyProvider/OldModel", "DeepSeek官方/DeepSeek-V4"],
+            "api_keys": {"LegacyProvider": "sk-legacy", "DeepSeek官方": "sk-deepseek"},
+        }),
+        encoding="utf-8",
+    )
+
+    llm = service.settings_payload()["llm"]
+
+    assert [provider["name"] for provider in llm["providers"]] == ["DeepSeek官方"]
+    assert [model["full_key"] for model in llm["providers"][0]["models"]] == ["DeepSeek官方/DeepSeek-V4"]
+    assert llm["enabled_models"] == ["DeepSeek官方/DeepSeek-V4"]
+
+    service.save_llm_settings({
+        "enabled_models": llm["enabled_models"],
+        "providers": [{
+            "name": "DeepSeek官方",
+            "base_url": "https://api.deepseek.com",
+            "protocol": "openai_chat",
+            "enabled": True,
+            "models": [{"key": "DeepSeek-V4", "model_id": "deepseek-v4-pro"}],
+        }],
+    })
+    saved_providers = json.loads(
+        (user / "config" / "llm_provider_config.json").read_text(encoding="utf-8")
+    )
+    saved_llm = json.loads((user / "config" / "llm_config.json").read_text(encoding="utf-8"))
+    assert list(saved_providers["providers"]) == ["DeepSeek官方"]
+    assert list(saved_llm["api_keys"]) == ["DeepSeek官方"]
+
+
+def test_save_llm_settings_keeps_only_one_enabled_model(tmp_path, monkeypatch):
+    service, user = _provider_only_service(tmp_path, monkeypatch)
+
+    service.save_llm_settings({
+        "enabled_models": ["ProviderA/ModelA", "ProviderB/ModelB"],
+        "providers": [
+            {
+                "name": "ProviderA", "base_url": "https://a.example.test", "enabled": True,
+                "models": [{"key": "ModelA", "model_id": "model-a"}],
+            },
+            {
+                "name": "ProviderB", "base_url": "https://b.example.test", "enabled": True,
+                "models": [{"key": "ModelB", "model_id": "model-b"}],
+            },
+        ],
+    })
+
+    saved = json.loads((user / "config" / "llm_config.json").read_text(encoding="utf-8"))
+    assert saved["enabled_models"] == ["ProviderA/ModelA"]
 
 
 def test_save_llm_settings_normalizes_protocol_and_preserves_legacy_style(tmp_path, monkeypatch):

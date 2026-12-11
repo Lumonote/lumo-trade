@@ -81,7 +81,7 @@ v2.1.9 新增与扩展页面（更改端口时使用对应服务地址）：
 
 ## 大模型供应商配置
 
-后台配置提供 8 家常用服务商预设：OpenAI、Anthropic、Google Gemini、DeepSeek、阿里云百炼、智谱 AI、月之暗面 Kimi 和 MiniMax，并支持自定义接口。预设会填写常用的接口地址和协议；模型 ID 由用户按自己的服务商账号填写，避免把账号无权调用或已经下线的型号写死。
+后台默认展示一个 DeepSeek 分析模型，并提供连通测试。需要时可以添加自定义供应商，同一时间只启用一个模型。
 
 当前支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini Interactions/generateContent 和阿里云 DashScope 原生协议。供应商与模型都可编辑；保存前可用“测试连接”检查接口和模型。API Key 保存在本机用户配置中，界面只显示掩码；重命名供应商会迁移已有 Key，删除供应商会一并清除关联 Key。旧配置中的 api_style: openai/dashscope 会自动映射到对应协议。
 

@@ -18,17 +18,10 @@ LLM_PROTOCOLS = [
     {"value": "dashscope", "label": "阿里云 DashScope 原生协议"},
 ]
 
-# Provider presets only seed endpoints/protocols. Model IDs stay editable and are
-# intentionally blank so users select a model available to their own account.
+# DeepSeek is the single default AI analysis model. Users can add a custom
+# provider explicitly when they need a different endpoint or protocol.
 LLM_PROVIDER_PRESETS = [
-    {"id": "openai", "name": "OpenAI官方", "region": "国际", "base_url": "https://api.openai.com/v1", "protocol": "openai_responses", "model_key": "主模型", "model_id_hint": "以 OpenAI 控制台中的模型 ID 为准", "endpoint": "/responses"},
-    {"id": "anthropic", "name": "Anthropic官方", "region": "国际", "base_url": "https://api.anthropic.com", "protocol": "anthropic_messages", "model_key": "主模型", "model_id_hint": "以 Anthropic 控制台中的模型 ID 为准", "endpoint": "/v1/messages"},
-    {"id": "google", "name": "Google Gemini", "region": "国际", "base_url": "https://generativelanguage.googleapis.com/v1beta", "protocol": "gemini_interactions", "model_key": "主模型", "model_id_hint": "以 Google AI Studio 中支持 Interactions 的模型 ID 为准", "endpoint": "/interactions"},
-    {"id": "deepseek", "name": "DeepSeek官方", "region": "国内", "base_url": "https://api.deepseek.com", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "如 deepseek-chat，按账号权限填写", "endpoint": "/chat/completions"},
-    {"id": "qwen", "name": "阿里云百炼", "region": "国内", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "如 qwen-plus，按账号权限填写", "endpoint": "/chat/completions"},
-    {"id": "zhipu", "name": "智谱AI", "region": "国内", "base_url": "https://open.bigmodel.cn/api/paas/v4", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以智谱开放平台中的模型 ID 为准", "endpoint": "/chat/completions"},
-    {"id": "moonshot", "name": "Kimi官方", "region": "国内", "base_url": "https://api.moonshot.cn/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以 Moonshot 平台中的模型 ID 为准", "endpoint": "/chat/completions"},
-    {"id": "minimax", "name": "MiniMax官方", "region": "国内", "base_url": "https://api.minimaxi.com/v1", "protocol": "openai_chat", "model_key": "主模型", "model_id_hint": "以 MiniMax 开放平台中的模型 ID 为准", "endpoint": "/chat/completions"},
+    {"id": "deepseek", "name": "DeepSeek官方", "region": "国内", "base_url": "https://api.deepseek.com", "protocol": "openai_chat", "model_key": "DeepSeek-V4", "model_id": "deepseek-v4-pro", "model_id_hint": "按 DeepSeek 账号权限填写模型 ID", "endpoint": "/chat/completions"},
 ]
 
 _LLM_PROTOCOL_ALIASES = {
@@ -311,29 +304,85 @@ class RuntimeConfigurationService:
         llm = self.load_llm_config()
         provider_config = self.load_provider_config()
         tushare = self.load_tushare_config()
-        enabled_models = set(llm.get("enabled_models", []))
+        configured_models = llm.get("enabled_models", [])
+        enabled_models = set(configured_models)
         api_keys = llm.get("api_keys", {})
-        available_model_keys = set()
+        raw_providers = provider_config.get("providers", {})
+        raw_providers = raw_providers if isinstance(raw_providers, dict) else {}
+
+        model_entries = []
+        for provider_name, provider_cfg in raw_providers.items():
+            if not isinstance(provider_cfg, dict):
+                continue
+            raw_models = provider_cfg.get("models", {})
+            if not isinstance(raw_models, dict):
+                continue
+            for model_key, model_cfg in raw_models.items():
+                if isinstance(model_cfg, dict):
+                    model_entries.append((provider_name, provider_cfg, model_key, model_cfg))
+
+        preset = LLM_PROVIDER_PRESETS[0]
+        default_full_key = f"{preset['name']}/{preset['model_key']}"
+        selected_entry = None
+        if len(configured_models) == 1:
+            selected_entry = next(
+                (
+                    entry
+                    for entry in model_entries
+                    if configured_models[0] == f"{entry[0]}/{entry[2]}"
+                ),
+                None,
+            )
+        if selected_entry is None and default_full_key in configured_models:
+            selected_entry = next(
+                (entry for entry in model_entries if f"{entry[0]}/{entry[2]}" == default_full_key),
+                None,
+            )
+        if selected_entry is None:
+            selected_entry = next(
+                (
+                    entry
+                    for full_key in configured_models
+                    for entry in model_entries
+                    if full_key == f"{entry[0]}/{entry[2]}"
+                ),
+                None,
+            )
+        if selected_entry is None:
+            selected_entry = next(
+                (entry for entry in model_entries if f"{entry[0]}/{entry[2]}" == default_full_key),
+                None,
+            )
+        if selected_entry is None:
+            selected_entry = next(
+                (entry for entry in model_entries if entry[1].get("enabled")),
+                model_entries[0] if model_entries else None,
+            )
+        if selected_entry is None:
+            selected_entry = (
+                preset["name"],
+                {
+                    "preset_id": preset["id"],
+                    "enabled": True,
+                    "base_url": preset["base_url"],
+                    "protocol": preset["protocol"],
+                    "default_timeout": 90,
+                    "models": {},
+                },
+                preset["model_key"],
+                {
+                    "model_id": preset["model_id"],
+                    "endpoint": preset["endpoint"],
+                },
+            )
 
         providers = []
-        for provider_name, provider_cfg in provider_config.get("providers", {}).items():
-            models = []
-            for model_key, model_cfg in provider_cfg.get("models", {}).items():
-                full_key = f"{provider_name}/{model_key}"
-                available_model_keys.add(full_key)
-                models.append({
-                    "key": model_key,
-                    "full_key": full_key,
-                    "selected": full_key in enabled_models,
-                    "model_id": model_cfg.get("model_id", ""),
-                    "description": model_cfg.get("description", ""),
-                    "max_tokens": model_cfg.get("max_tokens"),
-                    "endpoint": model_cfg.get("endpoint", ""),
-                    "timeout": model_cfg.get("timeout"),
-                    "request_format": model_cfg.get("request_format", ""),
-                    "retry_enabled": model_cfg.get("retry_enabled"),
-                    "retry_times": model_cfg.get("retry_times"),
-                })
+        active_enabled_models = []
+        if selected_entry:
+            provider_name, provider_cfg, model_key, model_cfg = selected_entry
+            full_key = f"{provider_name}/{model_key}"
+            if full_key in enabled_models:
+                active_enabled_models.append(full_key)
             provider_key = api_keys.get(provider_name, "")
             providers.append({
                 "name": provider_name,
@@ -345,20 +394,35 @@ class RuntimeConfigurationService:
                 "default_timeout": provider_cfg.get("default_timeout"),
                 "has_api_key": bool(provider_key),
                 "api_key_masked": _mask_secret(provider_key),
-                "models": models,
+                "models": [{
+                    "key": model_key,
+                    "full_key": full_key,
+                    "selected": full_key in enabled_models,
+                    "model_id": model_cfg.get("model_id", ""),
+                    "description": model_cfg.get("description", ""),
+                    "max_tokens": model_cfg.get("max_tokens"),
+                    "endpoint": model_cfg.get("endpoint", ""),
+                    "timeout": model_cfg.get("timeout"),
+                    "request_format": model_cfg.get("request_format", ""),
+                    "retry_enabled": model_cfg.get("retry_enabled"),
+                    "retry_times": model_cfg.get("retry_times"),
+                }],
             })
 
         token = tushare.get("tushare", {}).get("token", "")
         configured = bool(token) and not _looks_like_placeholder_token(token)
         return {
             "llm": {
-                "enabled_models": llm.get("enabled_models", []),
+                "enabled_models": active_enabled_models,
                 "providers": providers,
                 "protocols": LLM_PROTOCOLS,
                 "provider_presets": LLM_PROVIDER_PRESETS,
-                "configured": any(
-                    model in available_model_keys and bool(api_keys.get(model.split("/", 1)[0], ""))
-                    for model in enabled_models
+                "configured": bool(
+                    active_enabled_models
+                    and providers
+                    and providers[0]["enabled"]
+                    and providers[0]["has_api_key"]
+                    and providers[0]["models"][0]["model_id"]
                 ),
                 "config_path": str(self.user_config_dir / "llm_config.json"),
             },
@@ -393,7 +457,6 @@ class RuntimeConfigurationService:
             return str(value or "").strip()
 
         normalized: dict[str, Any] = {}
-        preset_ids = {preset["id"] for preset in LLM_PROVIDER_PRESETS}
         supported_protocols = {protocol["value"] for protocol in LLM_PROTOCOLS}
         items = providers.items() if isinstance(providers, dict) else (
             ((p.get("name"), p) for p in providers) if isinstance(providers, list) else []
@@ -414,7 +477,7 @@ class RuntimeConfigurationService:
                 # prefer `protocol`; OpenAI-compatible legacy configs keep working.
                 "api_style": "dashscope" if protocol == "dashscope" else "openai",
             }
-            if raw_preset_id in preset_ids:
+            if raw_preset_id:
                 out_provider["preset_id"] = raw_preset_id
             default_timeout = _int_or_none(provider_cfg.get("default_timeout"))
             if default_timeout is not None:
@@ -502,6 +565,7 @@ class RuntimeConfigurationService:
                 for model_key in provider["models"]
             }
             enabled_models = [item for item in enabled_models if item in valid_models]
+        enabled_models = enabled_models[:1]
 
         saved = {
             "enabled_models": enabled_models,

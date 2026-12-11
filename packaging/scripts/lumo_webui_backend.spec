@@ -82,6 +82,7 @@ datas += _project_data_files("model")          # 模型权重/.json（不含 .py
 
 datas += collect_data_files("plotly")
 datas += collect_data_files("robyn")
+datas += collect_data_files("certifi")
 
 hiddenimports = [
     "flask",
