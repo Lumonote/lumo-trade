@@ -53,6 +53,30 @@ def test_query_uses_latest_local_date_and_returns_source_evidence(monkeypatch, t
     assert payload["evidence"][0]["status"] == "ok"
 
 
+def test_latest_query_ignores_empty_date_argument(monkeypatch, tmp_path):
+    db = tmp_path / "market.sqlite"
+    _market_db(db)
+    monkeypatch.setattr(assistant, "_database_path", lambda: db)
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    calls = iter([
+        (True, json.dumps({
+            "calls": [{
+                "skill": "market-overview-query",
+                "function": "index_daily",
+                "arguments": {"date": ""},
+            }],
+            "clarification": "",
+        })),
+        (True, "最近已收录的指数快照是 2026-06-02。"),
+    ])
+    monkeypatch.setattr(assistant, "_call_llm", lambda _prompt, _model: next(calls))
+
+    payload, status = assistant.query_assistant({"question": "最近一个交易日的大盘情况如何？"})
+
+    assert status == 200
+    assert payload["evidence"][0]["as_of"] == {"date": "2026-06-02"}
+
+
 def test_current_menu_rejects_tool_outside_page_skill_allowlist(monkeypatch, tmp_path):
     monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
     monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])

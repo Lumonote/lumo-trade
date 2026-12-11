@@ -11,6 +11,7 @@
   var messages = document.getElementById("lumoAgentMessages");
   var contextLabel = document.getElementById("lumoAgentContext");
   var contextBadge = contextLabel && contextLabel.parentElement;
+  var petHint = document.getElementById("lumoAgentPetHint");
   if (!toggle || !panel || !form || !input || !messages) return;
 
   var currentPage = document.body.dataset.page || "features";
@@ -21,6 +22,12 @@
   var drag = null;
   var suppressClick = false;
   var menuLinks = Array.prototype.slice.call(document.querySelectorAll("[data-agent-menu]"));
+  menuLinks.forEach(function (menu) {
+    menu.addEventListener("pointerenter", function (event) {
+      if (event.pointerType !== "touch" && !drag) setContext(menu);
+    });
+    menu.addEventListener("pointerleave", updateContextFromPosition);
+  });
   var shortTermAreas = [
     [".st-sector-panel", "sector_radar", "板块异动雷达"],
     [".st-emotion", "emotion", "当日封板情绪"],
@@ -127,7 +134,24 @@
   function showWelcome() {
     var welcome = document.createElement("div");
     welcome.className = "lumo-agent-welcome";
-    welcome.textContent = "桌宠停在菜单或面板上时优先该区域允许的只读数据；面板数据尚未接入时会说明范围。移到空白处可查询全部已接入数据集。";
+    welcome.appendChild(document.createTextNode(
+      context.scope === "page"
+        ? "当前优先查询「" + context.title + "」允许的数据，面板专属数据尚未接入时会说明范围。"
+        : "查询全部已接入数据集。"
+    ));
+    var question = context.scope === "page"
+      ? "查询「" + context.title + "」相关已接入数据的最新日期和来源。"
+      : "最近各数据集的数据更新到哪天，来源是什么？";
+    var suggestion = document.createElement("button");
+    suggestion.id = "lumoAgentSuggestion";
+    suggestion.type = "button";
+    suggestion.className = "lumo-agent-suggestion";
+    suggestion.textContent = question;
+    suggestion.addEventListener("click", function () {
+      input.value = question;
+      input.focus();
+    });
+    welcome.appendChild(suggestion);
     messages.appendChild(welcome);
   }
 
@@ -202,11 +226,17 @@
       contextBadge.classList.add("is-page");
       toggle.setAttribute("aria-label", "打开智能体桌宠，当前优先菜单：" + context.title);
       toggle.title = "当前优先：" + context.title + "；拖到其他位置切换全局模式";
+      input.placeholder = "例如：查询「" + context.title + "」的最新日期和来源";
     } else {
       contextLabel.textContent = "全局模式 · 全部已接入数据集";
       contextBadge.classList.remove("is-page");
       toggle.setAttribute("aria-label", "打开智能体桌宠，当前为全局模式");
       toggle.title = "全局模式：查询全部已接入数据集；拖动到可查询的侧栏菜单可优先查询该菜单";
+      input.placeholder = "例如：600519 最近的日线和资金流情况？";
+    }
+    if (petHint) {
+      petHint.textContent = context.scope === "page" ? context.title : "全部数据";
+      petHint.hidden = false;
     }
     menuLinks.forEach(function (link) {
       link.classList.toggle("agent-context-active", context.scope === "page" && link.dataset.agentMenu === context.page);
