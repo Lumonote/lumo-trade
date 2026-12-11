@@ -44,8 +44,11 @@
     <div id="stDrawerBackdrop" class="st-drawer-backdrop" aria-hidden="true" hidden></div>
     <dialog id="stDrawer" class="st-drawer" aria-labelledby="stDrawerTitle"><header><div><small id="stDrawerEyebrow"></small><h2 id="stDrawerTitle">完整档案</h2></div><button id="stDrawerClose" type="button" aria-label="关闭明细">关闭 ×</button></header><div id="stDrawerBody"></div></dialog>
     {% if assistant_enabled %}
+    <script src="/static/lumo_downloads.js?v={{ asset_v('lumo_downloads.js') }}"></script>
     {% include 'agent_assistant_panel.html' %}
     <script src="/static/lumo_agent_assistant.js?v={{ asset_v('lumo_agent_assistant.js') }}"></script>
+    {% else %}
+    <script src="/static/lumo_downloads.js?v={{ asset_v('lumo_downloads.js') }}"></script>
     {% endif %}
   </main>
   <script src="/static/lumo_short_term_scene_fallback.js?v={{ asset_v('lumo_short_term_scene_fallback.js') }}"></script>

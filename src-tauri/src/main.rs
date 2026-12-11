@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 
 #[cfg(unix)]
 use std::thread;
@@ -688,6 +690,77 @@ fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_export_filename(filename: &str) -> Result<(), String> {
+    if filename.is_empty()
+        || filename.len() > 240
+        || filename == "."
+        || filename == ".."
+        || filename
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '/' | '\\'))
+    {
+        return Err("导出文件名无效".to_string());
+    }
+    Ok(())
+}
+
+/// Save browser-generated exports through the operating system's file picker.
+#[tauri::command]
+async fn save_export(
+    app: tauri::AppHandle,
+    contents_base64: String,
+    filename: String,
+) -> Result<bool, String> {
+    validate_export_filename(&filename)?;
+    let contents = BASE64
+        .decode(contents_base64)
+        .map_err(|_| "导出数据编码无效".to_string())?;
+
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("保存导出文件")
+        .set_file_name(&filename);
+    if let Some(extension) = Path::new(&filename)
+        .extension()
+        .and_then(|value| value.to_str())
+    {
+        let label = format!("{} 文件", extension.to_ascii_uppercase());
+        dialog
+            .add_filter(&label, &[extension])
+            .save_file(move |path| {
+                let _ = sender.try_send(path);
+            });
+    } else {
+        dialog.save_file(move |path| {
+            let _ = sender.try_send(path);
+        });
+    }
+
+    let Some(Some(path)) = receiver.recv().await else {
+        return Ok(false);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| format!("无法读取保存路径：{error}"))?;
+    fs::write(&path, contents).map_err(|error| format!("保存导出文件失败：{error}"))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::validate_export_filename;
+
+    #[test]
+    fn export_filenames_allow_unicode_and_reject_paths() {
+        assert!(validate_export_filename("筛选结果.csv").is_ok());
+        assert!(validate_export_filename("../筛选结果.csv").is_err());
+        assert!(validate_export_filename("筛选结果\\result.csv").is_err());
+        assert!(validate_export_filename("").is_err());
+    }
+}
+
 /// 构建托盘图标 + 右键菜单（打开控制台 / 刷新行情 / 退出）。
 #[cfg(desktop)]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -767,10 +840,12 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             open_main,
             hide_popup,
             open_url,
+            save_export,
             backend_diagnostics
         ])
         .setup(|app| {

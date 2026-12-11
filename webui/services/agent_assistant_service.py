@@ -288,6 +288,8 @@ def _normalize_arguments(skill: str, function: str, raw: Any, db: Path) -> dict[
         if key not in _ARG_KEYS or value is None or isinstance(value, (dict, list, bool)):
             continue
         if key in _DATE_ARG_KEYS:
+            if not str(value).strip():
+                continue
             parsed = normalize_date(value)
             if not parsed:
                 raise ValueError(f"{key} 日期无效，请使用 YYYY-MM-DD")
@@ -372,6 +374,8 @@ def _safe_page_context(page: str, filters: Any, area: Any = None) -> dict[str, A
         if name not in _PAGE_CONTEXT_KEYS or not value or len(value) > 80:
             continue
         if name in {"code", "stock"}:
+            if len(re.findall(r"\d", value)) != 6:
+                continue
             code = normalize_code(value)
             if code and re.fullmatch(r"\d{6}", code):
                 active_filters["code"] = code
@@ -595,7 +599,12 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
         skill, function = str(call.get("skill") or ""), str(call.get("function") or "")
         key = (skill, function)
         if key not in allowed or function not in REGISTRY.get(skill, {}):
-            return {"success": False, "error": "模型选择了未授权的查询函数，本次查询已拒绝。"}, 422
+            return {
+                "success": False,
+                "error": "模型选择了未授权的查询函数，本次查询已拒绝。",
+                "scope": scope,
+                "page": context,
+            }, 422
         try:
             arguments = _normalize_arguments(skill, function, call.get("arguments"), db)
         except ValueError as exc:
