@@ -249,7 +249,7 @@ def test_build_suite_sheets_emits_all_six_sheets():
 def test_overview_sheet_has_plainlanguage_columns_for_full_stock():
     sheets, cov = ox.build_suite_sheets(_canvas(_stock_node()), suite_fetcher=lambda c: _full_suite(c))
     row = _row_for(_sheet(sheets, "投资速览"), "688111")
-    assert row["建议操作"] == "买入"
+    assert row["建议操作"] == "待计划复核"
     assert row["当前态势"] == "震荡偏多"
     assert row["主力阶段"] == "强势主导"
     assert row["仓位上限"] == "60%"
@@ -272,7 +272,7 @@ def test_radar_sheet_maps_five_dimensions_and_scenario():
     assert row["控盘度"] == 68
     assert row["看多%"] == 60
     assert row["看空%"] == 13
-    assert row["震荡%"] == 27
+    assert row["观望%"] == 27
 
 
 def test_risk_plan_sheet_is_long_form_entries_takeprofits_and_stop():
@@ -332,7 +332,7 @@ def test_failed_fetch_degrades_to_baseline_without_crashing():
     bad = _row_for(_sheet(sheets, "投资速览"), "000002")
     assert bad["名称"] == "坏数据"
     assert bad["止损价"] in (None, "")
-    assert bad["建议操作"] in ("买入", "观望", "回避")  # derived from rating fallback
+    assert bad["建议操作"] in ("待计划复核", "观望", "回避")
     # long-form sheets carry a single 数据不足 row for the failed stock
     risk_bad = [r for r in _sheet(sheets, "风控执行计划")["rows"] if r.get("代码") == "000002"]
     assert len(risk_bad) == 1 and "数据不足" in str(risk_bad[0].get("说明") or risk_bad[0].get("计划"))

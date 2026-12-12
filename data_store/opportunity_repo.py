@@ -44,7 +44,7 @@ def save_run(meta: Dict[str, Any], items: List[Dict[str, Any]],
              hot_news: Optional[List[Dict[str, Any]]] = None) -> int:
     """落库一次挖掘 run。返回 run_id。
 
-    items 形如 build_items() 的输出;按 total_score 降序写入并赋 item_rank,
+    items 形如 build_items() 的输出。降级记录置后，同组按最终分降序、代码升序。
     同 run 内重复 code 保留先到(高分)行。
     hot_news 形如 run_opportunity_discovery.global_hot_news 的
     ``{title, url, source, publish_time, heat}``;非空则按 title 去重(保留 heat
@@ -71,16 +71,17 @@ def save_run(meta: Dict[str, Any], items: List[Dict[str, Any]],
 
     ordered = sorted(
         list(items or []),
-        key=lambda i: float(i.get("total_score") or 0),
-        reverse=True,
+        key=lambda i: (bool(i.get("degraded")), -float(i.get("total_score") or 0), str(i.get("code"))),
     )
     rows = []
-    for rank, item in enumerate(ordered, start=1):
+    seen = set()
+    for item in ordered:
         code = str(item.get("code") or "").strip()
-        if not code:
+        if not code or code in seen:
             continue
+        seen.add(code)
         rows.append((
-            run_id, code, item.get("name"), rank,
+            run_id, code, item.get("name"), len(rows) + 1,
             _num(item.get("total_score")), item.get("rating"),
             1 if item.get("degraded") else 0,
             item.get("source"), item.get("source_detail"),
@@ -256,7 +257,7 @@ def build_items(filter_results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out.append({
             "code": str(stock.get("stock_code") or stock.get("code") or "").strip(),
             "name": stock.get("name") or stock.get("stock_name"),
-            "total_score": _num(stock.get("final_score") or sr.get("total_score")),
+            "total_score": _num(stock.get("final_score", sr.get("combined_score", sr.get("total_score")))),
             "rating": stock.get("rating") or sr.get("rating"),
             "degraded": degraded,
             "source": stock.get("source"),
@@ -276,6 +277,10 @@ def build_items(filter_results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "scores": scores,
             "input_snapshot": sr.get("input_snapshot"),
             "signals": {
+                "base_score": _num(sr.get("total_score")),
+                "passed": stock.get("passed"),
+                "sources": stock.get("sources") or [stock.get("source")],
+                "skip_reason": sr.get("skip_reason"),
                 "chase": _num(chase),
                 "rsi": _num(tech.get("RSI")),
                 "day_change": _num(pc.get("change_1d")),

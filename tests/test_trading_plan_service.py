@@ -24,6 +24,41 @@ def lock(svc, item):
                           "basis_key": item["candidate"]["basis_key"]})
 
 
+def test_horizon_review_uses_frozen_order_and_original_risk(tmp_path):
+    report = {"date": TODAY.isoformat(), "run_id": 5, "items": [
+        {"code": "000001", "score": 80, "signals": {"exclusions": ["🚨 业绩下滑"]}},
+        {"code": "600000", "score": 76}, {"code": "600036", "score": 68}],
+        "horizons": {"market": {"as_of": TODAY.isoformat(), "fresh": True},
+                     "periods": [{"horizon": 3, "picks": [{"code": "600000"}, {"code": "000001"}],
+                                  "preview": [{"code": "600036"}]}]}}
+    svc = service(tmp_path, opportunities=lambda: report)
+    def review(run_id="5"):
+        return svc.overview(scope="opportunities", horizon="3", run_id=run_id)
+
+    result = review()
+    assert [p["code"] for p in result["items"]] == ["600000", "000001"]
+    assert result["items"][1]["new_position_pct"] == 0
+    assert any("业绩下滑" in s for s in result["items"][1]["blockers"])
+    with pytest.raises(ValueError, match="扫描记录已变化"):
+        review("4")
+    report["horizons"]["market"]["restriction"] = "风格未确认"
+    with pytest.raises(ValueError, match="市场受限"):
+        review()
+
+
+def test_pressure_only_blocks_new_risk_on_matching_index_day(tmp_path):
+    p = dict(pulse(), pressure=65, pressure_as_of=TODAY.isoformat())
+    svc = service(tmp_path, market_pulse=lambda: p)
+    result = svc.overview()
+    assert result["market"]["new_budget_pct"] == 0
+    assert all("综合压力" in " ".join(r["blockers"]) and not r["new_position_pct"] for r in result["items"])
+    p["pressure_as_of"] = "2026-09-29"
+    assert svc.overview()["market"]["entry_allowed"]
+    p["pressure_as_of"] = TODAY.isoformat()
+    p["pressure"] = 64.9
+    assert svc.overview()["market"]["entry_allowed"]
+
+
 def test_graph_model_and_account_plan_use_the_same_structural_levels(tmp_path):
     from analysis.operation_models import analyze_operations
     from analysis.sector_opportunities import sector_landscape

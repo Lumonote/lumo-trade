@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from analysis.panic_indicator import panic_from_bars
-from analysis.trading_plan import evaluate_plan, fresh, market_plan, number, sector_plan, stock_plan
+from analysis.trading_plan import day, evaluate_plan, fresh, market_plan, number, sector_plan, stock_plan
 from webui.services.watchlist_service import normalize_code, _VALID_CODE
 
 
@@ -61,7 +61,7 @@ class TradingPlanService:
         finally:
             Path(path).unlink(missing_ok=True)
 
-    def overview(self, *, scope="watchlist", code=None, offset=0, limit=10):
+    def overview(self, *, scope="watchlist", code=None, offset=0, limit=10, horizon=None, run_id=None):
         if scope not in ("watchlist", "opportunities", "holdings"):
             raise ValueError("不支持的计划范围")
         selected = self._code(code) if code is not None else None
@@ -78,6 +78,20 @@ class TradingPlanService:
         watch = self._safe(self._watchlist, [], degraded, "watchlist") or []
         pool = watch if scope == "watchlist" else list(items.values()) if scope == "opportunities" else [
             {**p, "code": normalize_code(p.get("ts_code"))} for p in positions]
+        board = report.get("horizons") or {}
+        evidence = board.get("market") or {}
+        if horizon is not None:
+            if (scope != "opportunities" or selected or not run_id or str(report.get("run_id")) != str(run_id)
+                    or not fresh(report.get("date"), today)):
+                raise ValueError("扫描记录已变化或过期，请重新读取分周期榜")
+            period = next((p for p in board.get("periods", []) if str(p["horizon"]) == str(horizon)), None)
+            if not period or not evidence.get("fresh") or evidence.get("restriction"):
+                raise ValueError("本期缺少可复核的收盘快照或市场受限")
+            # 仅接受服务端冻结的观察榜。前端不能将未通过验证的候选注入复核名单。
+            codes = [self._code(p["code"]) for p in period["picks"]]
+            if not codes or any(c not in items for c in codes) or len(set(codes)) != len(codes):
+                raise ValueError("分周期名单与原始扫描不一致")
+            pool = [items[c] for c in codes]
         if selected:
             pool = [{"code": selected, "name": (items.get(selected) or {}).get("name") or ""}]
         total = len(pool)
@@ -85,6 +99,11 @@ class TradingPlanService:
         pool = pool[offset:offset + limit]
         codes = [self._code(i.get("code")) for i in pool]
         pulse = self._safe(self._pulse, {}, degraded, "market") or {}
+        index_day = day((pulse.get("as_of") or {}).get("index"))
+        if index_day and day(evidence.get("as_of")) == index_day:
+            pulse = {**pulse, "scan_regime": evidence.get("regime")}
+            if number(pulse.get("pressure")) is None:
+                pulse.update(pressure=evidence.get("pressure"), pressure_as_of=evidence.get("pressure_as_of"))
         market = market_plan(pulse, hold.get("account"), positions, today=today)
         quotes = self._safe(lambda: self._quotes(list(dict.fromkeys(codes + list(position_map)))), {}, degraded, "quotes") or {}
         if any(not fresh((quotes.get(c) or {}).get("quote_date"), today)
