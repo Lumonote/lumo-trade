@@ -173,6 +173,8 @@
           <p class="mh-state-title">${esc(fusion?.title || payload.stage)}</p>
           <ul class="mh-state-list">${(fusion?.reasons || []).map((v,i) => `<li><b>${["价格状态","压力共振","低压力项","缺失维度"][i] || "观察"}</b><span>${esc(v)}</span></li>`).join("")}</ul>
           <p class="mh-note">综合压力 ${num(fusion?.pressure,0)}/100 · 指数/广度仅为部分证据，期指、两融、量化、资金共同形成结论。</p>
+          <p class="mh-note">${payload.provisional ? "盘中仅预警，选股使用收盘证据" : fusion?.pressure == null ? "压力待补齐，需复核指数风格" : fusion.pressure >= 65 ? "高压环境，分周期榜暂停新增候选" : "结合指数风格和板块确认复核候选"}
+          · <a class="mh-inline-link" href="/desktop/workbench#opportunityHorizons">查看分周期胜率</a></p>
         </article>
       </div>
       <div class="mh-kpis">

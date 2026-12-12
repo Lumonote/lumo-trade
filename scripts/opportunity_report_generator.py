@@ -143,7 +143,8 @@ def _pick_stock_display_name(name=None, stock_name=None, code=None, default='未
 
 def _stock_final_score(stock: Dict) -> float:
     try:
-        return float(stock.get('final_score', 0) or 0)
+        scoring = stock.get('scoring_result') or {}
+        return float(stock.get('final_score', scoring.get('combined_score', scoring.get('total_score'))) or 0)
     except Exception:
         return 0.0
 
@@ -157,6 +158,22 @@ def _is_degraded_opportunity(stock: Dict) -> bool:
         or quant.get('degraded')
         or quant.get('error') == '无历史数据'
     )
+
+
+def ranked_opportunities(stocks):
+    """报告、推荐归档与机会库使用相同的降级优先级和并列顺序。"""
+    ordered = sorted(stocks, key=lambda s: (
+        _is_degraded_opportunity(s), -_stock_final_score(s), str(s.get('stock_code') or s.get('code') or '')
+    ))
+    seen = set()
+    result = []
+    for stock in ordered:
+        code = stock.get('stock_code') or stock.get('code')
+        if code and code in seen:
+            continue
+        seen.add(code)
+        result.append(stock)
+    return result
 
 
 def _get_displayable_sector_change(
@@ -1333,11 +1350,7 @@ class OpportunityReportGenerator:
 
         # TOP 推荐（完整排序，前端默认显示20行并可滚动）
         # 历史行情缺失时，情绪/消息分可能把降级样本推高；排序层必须把正常样本放在前面。
-        top_20 = sorted(
-            passed_stocks,
-            key=lambda stock: (not _is_degraded_opportunity(stock), _stock_final_score(stock)),
-            reverse=True,
-        )
+        top_20 = ranked_opportunities(passed_stocks)
 
         # 量化优先排名（量化模型数量优先 + 分数排名）
         def quant_sort_key(stock):
@@ -1447,6 +1460,32 @@ class OpportunityReportGenerator:
                     _tier_thresholds = _cdtt(_thr_scores)
             except Exception as _thr_err:
                 logger.debug(f"动态置信度阈值计算失败: {_thr_err}")
+
+            if run_meta and isinstance(run_meta.get('extra'), dict):
+                run_meta['extra']['thresholds'] = _tier_thresholds
+                board = run_meta['extra'].get('horizons') or {}
+                if board.get('periods'):
+                    lines.extend(['## 分周期选股验证', '',
+                                  f"次日收盘起算，往返成本假设 {board['cost']:.2f}%。胜率按扣费后严格盈利统计，属于模拟估值。",
+                                  '', '|持有期|原榜胜率 / 净收益|候选胜率 / 净收益|候选因子|观察榜|',
+                                  '|---|---|---|---|---|'])
+                    def performance(stats):
+                        return f"{stats['win']:.1f}% / {stats['net']:+.2f}%" if stats else '待补齐'
+                    for period in board['periods']:
+                        factor, weight = period['profile']
+                        status = '分期排序' if period['active'] else '保留原榜'
+                        profile = f'{factor} {weight}%' if weight else '待验证'
+                        lines.append(f"|{period['horizon']} 日|{performance(period['baseline'])}|"
+                                     f"{performance(period['candidate'])}|{profile}|"
+                                     f"{status} · {period['reason']}|")
+                    lines.append('')
+                    if board['market'].get('restriction'):
+                        lines.append(f"> {board['market']['restriction']}\n")
+                    for period in board['periods']:
+                        if period['active']:
+                            codes = '、'.join(p['code'] for p in period['picks'])
+                            lines.append(f"- {period['horizon']} 日动态观察榜　{codes}")
+                    lines.append('')
 
             # === 头部增强: 昨日推荐复盘 + 大盘环境/候选不足提示 ===
             try:
@@ -4158,7 +4197,7 @@ class OpportunityReportGenerator:
 
             return '<br>'.join(parts)
         except Exception as e:
-            total = stock.get('final_score') or (scoring.get('total_score') if 'scoring_result' in stock else 0)
+            total = _stock_final_score(stock)
             return f"综合{float(total or 0):.2f}分；数据解析错误: {str(e)}"
 
     def _build_advanced_analysis_summary(self, stock: Dict) -> str:
@@ -4958,15 +4997,15 @@ class OpportunityReportGenerator:
 
             # 兜底：至少给出综合分与评级
             if not phrases:
-                total = scoring.get('total_score', 0)
-                rating = scoring.get('rating', 'C')
+                total = _stock_final_score(stock)
+                rating = stock.get('rating') or scoring.get('combined_rating') or scoring.get('rating', 'C')
                 phrases = [f'综合{float(total):.1f}分 · {rating}级']
 
             text = ' · '.join(phrases)
             return (text[:44] + '…') if len(text) > 45 else text
         except Exception:
-            total = (stock.get('scoring_result') or {}).get('total_score', 0)
-            rating = (stock.get('scoring_result') or {}).get('rating', 'C')
+            total = _stock_final_score(stock)
+            rating = stock.get('rating') or (stock.get('scoring_result') or {}).get('rating', 'C')
             return f'综合{float(total):.1f}分 · {rating}级'
 
     def _generate_llm_analysis_section(self, stocks: List[Dict]) -> str:

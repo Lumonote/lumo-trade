@@ -39,7 +39,9 @@ from scripts.stock_filter_utils import filter_st_stocks
 from scripts.stock_filter_utils import load_tushare_token
 from analysis.opportunity_scorer import OpportunityScorer
 from analysis.opportunity_filter import OpportunityFilter
-from scripts.opportunity_report_generator import OpportunityReportGenerator
+from scripts.opportunity_report_generator import (
+    OpportunityReportGenerator, ranked_opportunities, _is_degraded_opportunity,
+)
 from webui.services.paths import results_dir
 from analysis.news_sentiment_collector import NewsSentimentCollector
 from analysis.global_hot_news_collector import GlobalHotNewsCollector
@@ -54,6 +56,26 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 logger = logging.getLogger(__name__)
+
+
+def _breakout_metrics(frames, past60):
+    """日线依次为未复权收盘价、手数、千元成交额、涨跌幅、复权因子。"""
+    if len(frames) != 21 or not all(frames) or not past60:
+        return None
+    close, vol, amount, pct, factor = frames[-1]
+    if (amount is None or not math.isfinite(amount) or amount < 50_000 or
+            pct is None or not -3 <= pct <= 7):
+        return None
+    if not all(row[1] and math.isfinite(row[1]) and row[1] > 0 for row in frames):
+        return None
+    price_rows = [frames[-1], frames[-6], frames[0], past60]
+    if not all(x and math.isfinite(x) and x > 0 for row in price_rows for x in (row[0], row[4])):
+        return None
+    c5, c20, c60 = [round((close*factor/(row[0]*row[4])-1)*100, 8) for row in price_rows[1:]]
+    ratio = vol*20/sum(row[1] for row in frames[:-1])
+    if c60 < -10 or not -8 <= c20 <= 12 or not -3 <= c5 <= 8 or ratio < 1.3:
+        return None
+    return close, pct, c5, c20, c60, ratio
 
 
 class OpportunityDiscovery:
@@ -1169,19 +1191,18 @@ class OpportunityDiscovery:
     def _fetch_low_position_breakout_stocks(self, limit: int = 30) -> List[Dict]:
         """低位放量待突破扫描 — 补充现有源的动量偏置，挖掘"未涨先选"标的。
 
-        筛选条件（基于 5 个时间点的横截面数据，无需逐股拉历史）:
-        - 60 日累计涨跌 > -10%（不在下跌趋势中）
+        筛选条件（按交易日读取全市场截面，价格统一使用同日复权因子）:
+        - 60 日累计涨跌 ≥ -10%
         - 20 日累计涨幅 ∈ [-8%, 12%]（一个月内没炒过头也没继续下跌）
         - 5 日累计涨幅 ∈ [-3%, 8%]（短期温和）
-        - 当日 / 近 20 日均量 > 1.3 倍（出现放量）
-        - 当日成交额 > 5000 万（流动性门槛）
+        - 当日 / 前 20 日均量 ≥ 1.3 倍（出现放量）
+        - 当日成交额 ≥ 5000 万（流动性门槛）
         - 当日涨跌幅 ∈ [-3%, 7%]（避开涨停冲高与暴跌）
         """
         try:
             import tushare as ts
-            import pandas as pd
         except ImportError:
-            logger.warning("Tushare/Pandas未安装，无法扫描低位放量")
+            logger.warning("Tushare未安装，无法扫描低位放量")
             return []
 
         token = self._load_tushare_token()
@@ -1193,78 +1214,32 @@ class OpportunityDiscovery:
         except Exception:
             return []
 
-        trade_date = self._resolve_latest_trade_date(pro, datetime.now())
-
         try:
-            cal = pro.trade_cal(exchange='SSE', end_date=trade_date, is_open='1', limit=70)
-            trade_days = sorted(cal['cal_date'].tolist())
-            if len(trade_days) < 65:
-                logger.info("交易日不足60日,跳过低位放量扫描")
+            from data_store import calendar_repo, horizon_repo
+            # 盘中不把未收盘日线保存为历史。交易日历请求带起点，避免默认返回最早 70 天。
+            now = datetime.now()
+            through = (now - timedelta(days=int(now.hour < 16))).strftime('%Y%m%d')
+            cal = pro.trade_cal(exchange='SSE', start_date=(now-timedelta(days=145)).strftime('%Y%m%d'),
+                                end_date=through, is_open='1', fields='cal_date')
+            trade_days = sorted({str(d) for d in cal['cal_date'] if str(d) <= through})
+            if len(trade_days) < 61:
                 return []
-            d_5 = trade_days[-6]
-            d_10 = trade_days[-11]
-            d_15 = trade_days[-16]
-            d_20 = trade_days[-21]
-            d_60 = trade_days[-61]
-
-            df_today = pro.daily(trade_date=trade_date,
-                                 fields='ts_code,close,open,vol,amount,pct_chg')
-            if df_today is None or df_today.empty:
+            calendar_repo.upsert(trade_days)
+            trade_date = trade_days[-1]
+            # 只在冷启动时补齐全量历史，此后增量复用本地日分区。
+            frames = [horizon_repo.collect_close(pro, d) for d in trade_days[-21:]]
+            past60 = horizon_repo.collect_close(pro, trade_days[-61])
+            if not past60 or not all(frames):
+                logger.warning("低位放量扫描缺少完整收盘截面，跳过")
                 return []
-            df_today = df_today[~df_today['ts_code'].str.contains('BJ')]
-            df_today = df_today[df_today['vol'] > 0]
-            df_today = df_today[df_today['amount'] >= 5000]  # amount 单位千元 → 5000 万门槛
-
-            def _xs(d):
-                df = pro.daily(trade_date=d, fields='ts_code,close,vol')
-                if df is None or df.empty:
-                    return {}, {}
-                return dict(zip(df['ts_code'], df['close'])), dict(zip(df['ts_code'], df['vol']))
-
-            c5, v5 = _xs(d_5)
-            c10, v10 = _xs(d_10)
-            c15, v15 = _xs(d_15)
-            c20, v20 = _xs(d_20)
-            c60, _ = _xs(d_60)
-
             candidates = []
-            for _, row in df_today.iterrows():
-                ts_code = row['ts_code']
-                close = float(row['close'])
-                vol_today = float(row['vol'])
-                pct = float(row.get('pct_chg', 0) or 0)
-
-                p5 = c5.get(ts_code)
-                p20 = c20.get(ts_code)
-                p60 = c60.get(ts_code)
-                v_5d = v5.get(ts_code, 0)
-                v_10d = v10.get(ts_code, 0)
-                v_15d = v15.get(ts_code, 0)
-                v_20d = v20.get(ts_code, 0)
-
-                if not (p5 and p20 and p60):
+            for ts_code in frames[-1]:
+                if ts_code.endswith('.BJ'):
                     continue
-                if min(v_5d, v_10d, v_15d, v_20d) <= 0:
+                metrics = _breakout_metrics([day.get(ts_code) for day in frames], past60.get(ts_code))
+                if metrics is None:
                     continue
-
-                chg_5d = (close - p5) / p5 * 100
-                chg_20d = (close - p20) / p20 * 100
-                chg_60d = (close - p60) / p60 * 100
-
-                vol_avg_20 = (v_5d + v_10d + v_15d + v_20d) / 4
-                vol_ratio = vol_today / vol_avg_20 if vol_avg_20 > 0 else 1.0
-
-                # 严格门槛
-                if chg_60d < -10:
-                    continue
-                if chg_20d > 12 or chg_20d < -8:
-                    continue
-                if chg_5d > 8 or chg_5d < -3:
-                    continue
-                if vol_ratio < 1.3:
-                    continue
-                if pct > 7 or pct < -3:
-                    continue
+                close, pct, chg_5d, chg_20d, chg_60d, vol_ratio = metrics
 
                 # 评分 (越大越优)
                 score = 0
@@ -1312,7 +1287,7 @@ class OpportunityDiscovery:
                 })
 
             logger.info(
-                f"✓ 低位放量扫描完成({trade_date}): {len(results)}只入选, 全市场扫描{len(df_today)}只"
+                f"✓ 低位放量扫描完成({trade_date}): {len(results)}只入选, 全市场扫描{len(frames[-1])}只"
             )
             return results
         except Exception as e:
@@ -1496,11 +1471,13 @@ class OpportunityDiscovery:
                 self._emit('candidates_source', source='低位放量', count=len(breakout))
 
                 # 去重合并（以code为准，热股优先保留）
-                seen_codes = set(s['code'] for s in hot_stocks)
-                for s in sector_hot + oversold + dragon + breakout:
-                    if s['code'] not in seen_codes:
-                        hot_stocks.append(s)
-                        seen_codes.add(s['code'])
+                merged = {}
+                for s in hot_stocks + sector_hot + oversold + dragon + breakout:
+                    first = merged.setdefault(s['code'], s)
+                    sources = first.setdefault('sources', [])
+                    if s.get('source') and s['source'] not in sources:
+                        sources.append(s['source'])
+                hot_stocks = list(merged.values())
 
                 source_counts = {}
                 for s in hot_stocks:
@@ -1886,7 +1863,8 @@ class OpportunityDiscovery:
         # v8.0: 所有股票都通过，直接按分数排序选Top10
         all_stocks = [r for r in report_results if r.get('passed') and
                       '超大市值过滤' not in r.get('scoring_result', {}).get('exclusion_flags', [])]
-        top_stocks = sorted(all_stocks, key=lambda x: x.get('final_score', 0), reverse=True)[:10]
+        top_stocks = [s for s in ranked_opportunities(all_stocks)
+                      if not _is_degraded_opportunity(s) and s['final_score'] > 0][:10]
         news_fail_streak = 0
         news_collection_disabled = False
 
@@ -2070,7 +2048,7 @@ class OpportunityDiscovery:
         # 运行元信息:写进报告头与 DB,让「哪次 run/哪版规则/哪份配置」可追溯,
         # 解释桌面端与 quick_start 两侧报告分数差异。
         run_meta = {
-            'run_at': start_time.isoformat(timespec='seconds'),
+            'run_at': datetime.now().isoformat(timespec='seconds'),
             'source': source,
             'candidate_limit': limit,
             'mode': 'specified_pool' if test_codes else 'market_scan',
@@ -2081,11 +2059,24 @@ class OpportunityDiscovery:
             'scored_ok': scored_ok,
             'scored_failed': scored_failed,
             'extra': {
+                'started_at': start_time.isoformat(timespec='seconds'),
+                'market_regime': (getattr(self, 'market_regime', None) or {}).get('regime', 'unknown'),
+                'recommended_codes': [s.get('stock_code') or s.get('code') for s in top_stocks],
                 'hot_sector_snapshot_id': getattr(self, 'latest_hot_sector_snapshot_id', None),
                 'scored_ok': scored_ok,
                 'scored_failed': scored_failed,
             },
         }
+
+        run_items = None
+        if not test_codes:
+            try:
+                from data_store import horizon_repo, opportunity_repo
+                from data_store.connection import get_conn
+                run_items = opportunity_repo.build_items(ranked_opportunities(filter_results))
+                run_meta['extra']['horizons'] = horizon_repo.research(get_conn(), run_meta, run_items)
+            except Exception as exc:
+                logger.warning("分周期验证不可用，保留原榜: %s", exc)
 
         report_path = self.report_generator.generate_report(
             analysis_results=report_results,
@@ -2125,7 +2116,7 @@ class OpportunityDiscovery:
                 'duration_sec': round(duration, 1),
             })
             run_id = opportunity_repo.save_run(
-                run_meta, opportunity_repo.build_items(filter_results),
+                run_meta, run_items if run_items is not None else opportunity_repo.build_items(filter_results),
                 hot_news=self.command_center_hot_news)
             logger.info(f"✓ 挖掘结果已入库: run_id={run_id} ({run_meta['run_at'][:10]})")
         except Exception as db_e:
@@ -2143,7 +2134,7 @@ class OpportunityDiscovery:
             )
             logger.info(f"\n步骤5: 自动回测...")
             top10_stocks = top_stocks[:10]
-            save_recommendations(top10_stocks)
+            save_recommendations(top10_stocks, report_date=run_meta['run_at'][:10])
             update_returns(days_back=30)
             bt_report = generate_backtest_report(days_back=30)
             if bt_report:
@@ -2309,6 +2300,7 @@ class OpportunityDiscovery:
                 'popularity_score': hot_stock.get('popularity_score', 0),
                 'change_pct': hot_stock.get('change_pct', 0),
                 'source': hot_stock.get('source', 'heat'),
+                'sources': hot_stock.get('sources') or [hot_stock.get('source', 'heat')],
                 'source_detail': hot_stock.get('source_detail', ''),
                 'sector_name': hot_stock.get('sector_name', ''),
                 'sector_code': hot_stock.get('sector_code', ''),
@@ -2353,7 +2345,10 @@ class OpportunityDiscovery:
                                    'elimination_reason': error})
                 results.append(diagnostic)
             else:
-                results.append(self.filter.apply_all_filters(stock))
+                filtered = self.filter.apply_all_filters(stock)
+                if stock.get('sources'):
+                    filtered['sources'] = stock['sources']
+                results.append(filtered)
         return results
 
     def _build_failed_stock_result(self, hot_stock: Dict, error_message: str) -> Dict:

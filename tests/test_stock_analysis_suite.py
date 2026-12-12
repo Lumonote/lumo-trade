@@ -62,6 +62,18 @@ def test_quant_matrix_posture_observation_dominant_is_not_strong_bear():
     assert section["current_posture"] == "观望主导"
 
 
+def test_vote_share_preserves_total_and_missing_votes_stay_unknown():
+    suite = StockAnalysisSuite()
+    votes = suite._build_scenario_probability({"models": {
+        "buy_signal_count": 1, "sell_signal_count": 1, "hold_signal_count": 1}})
+    assert votes["kind"] == "vote_share" and "观望" in votes["source"]
+    assert sum(votes[k] for k in ("bullish", "bearish", "sideways")) == 100
+    assert suite._build_scenario_probability({})["bullish"] is None
+    assert suite._compute_radar({"market_regime": "unknown", "capital_flow_ratio": None})["market_cycle"]["score"] is None
+    signals = {row["label"]: row["value"] for row in suite._build_key_signals({}, {})}
+    assert signals["仓位核算"] == "见操盘风控" and "仓位上限" not in signals
+
+
 def test_radar_handles_all_missing():
     suite = StockAnalysisSuite()
     radar = suite._compute_radar({})  # all analyzer outputs missing
@@ -147,8 +159,8 @@ def test_compute_risk_control_with_atr_and_levels():
     rc = suite.compute_risk_control("000001")
     assert rc["available"] is True
     assert rc["execution_plan"]["stop_loss"]["price"] > 0
-    assert len(rc["scaled_entry"]) == 5
-    assert sum(item["position_pct"] for item in rc["scaled_entry"]) == 100
+    assert rc["scaled_entry"] == []  # 不再生成独立的下跌补仓表
+    assert isinstance(rc["hidden_risks"], list)
     assert len(rc["tiered_take_profit"]) == 4
     assert sum(item["sell_pct"] for item in rc["tiered_take_profit"]) == 100
     assert all("price" in item for item in rc["tiered_take_profit"])
@@ -164,7 +176,7 @@ def test_compute_risk_control_rebases_price_levels_to_realtime_quote():
     rc = suite.compute_risk_control("000001", current_price=66.66)
 
     assert historical_close != 66.66
-    assert rc["scaled_entry"][0]["price"] == 66.66
+    assert rc["price_basis"]["current_price"] == 66.66
     assert rc["tiered_take_profit"][1]["price"] == 76.66
     assert rc["tiered_take_profit"][2]["price"] == 86.66
     assert rc["tiered_take_profit"][3]["price"] == 99.99

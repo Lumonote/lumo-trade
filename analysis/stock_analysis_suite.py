@@ -178,7 +178,7 @@ def compute_performance_score(
     """5维评分⑤. Spec §4 ⑤. Returns None if all three inputs None."""
     if pe_percentile_rank is None and roe_pct is None and yoy_growth_pct is None:
         return None
-    pe_score = (100.0 - (pe_percentile_rank or 50.0)) if pe_percentile_rank is not None else 50.0
+    pe_score = 100.0 - pe_percentile_rank if pe_percentile_rank is not None else 50.0
     if roe_pct is None:
         roe_score = 50.0
     elif roe_pct >= 15:
@@ -975,12 +975,14 @@ class StockAnalysisSuite:
             radar["main_force_phase"] = _missing()
         try:
             regime = inputs["market_regime"]
-            ratio = inputs.get("capital_flow_ratio", 0.0)
+            ratio = inputs.get("capital_flow_ratio")
+            if regime == "unknown" or ratio is None:
+                raise ValueError("缺少大盘情绪或指数涨跌信息")
             score = compute_market_cycle_score(regime, ratio)
             radar["market_cycle"] = {
                 "score": score,
                 "label": self._label_regime(regime),
-                "reason": f"大盘资金流入比 {ratio:.2f}",
+                "reason": f"指数涨跌与情绪综合值 {ratio:.2f}",
             }
         except (KeyError, TypeError, ValueError):
             radar["market_cycle"] = _missing()
@@ -1181,6 +1183,7 @@ class StockAnalysisSuite:
         overview = (suite_data or {}).get("overview") or {}
         radar = overview.get("radar") or {}
         risk = (suite_data or {}).get("risk_control") or {}
+        evidence = {k: risk.get(k) for k in ("price_basis", "deep_signals", "hidden_risks") if k in risk}
 
         def _fmt_radar(key: str) -> str:
             entry = radar.get(key) or {}
@@ -1210,8 +1213,9 @@ class StockAnalysisSuite:
             ),
             f"- 关键信号：{overview.get('key_signals')}",
             f"- 深度信号：{overview.get('deep_signals')}",
-            f"- 情景概率：{overview.get('scenario_probability')}",
-            f"- 风控数据：{risk}",
+            f"- 模型方向票占比（观望票不代表横盘概率）：{overview.get('scenario_probability')}",
+            f"- 风险证据：{evidence}",
+            "说明最强反证、催化事件及其信息日期。缺证据时标明未知，仓位和交易触发条件以操盘风控为准。",
         ]
 
         # spec §4.3.4: 仅纳入 data_status=fresh/stale 的深度字段，unavailable 跳过避免编造。
@@ -1243,20 +1247,13 @@ class StockAnalysisSuite:
             tone = "neutral"
         result.append({
             "label": "大盘周期",
-            "value": self._label_regime(regime or "sideways"),
+            "value": self._label_regime(regime),
             "tone": tone,
         })
-        cap_ratio = inputs.get("capital_flow_ratio", 0.0)
-        position_cap = max(20, min(80, int(cap_ratio * 100)))
-        result.append({"label": "仓位上限", "value": f"{position_cap}%", "tone": "warn"})
+        result.append({"label": "仓位核算", "value": "见操盘风控", "tone": "neutral"})
         mf_label = (radar.get("main_force_phase") or {}).get("label", "—")
         result.append({"label": "主力阶段", "value": mf_label, "tone": "info"})
-        # 可信度 / 量能质量 / 筹码集中度:历史上只读 inputs["sentiment"]/["quality"],而
-        # _collect_inputs 从不填充这两个键 → 综合总览这三项恒为「—」(空)。改为优先读这两个
-        # 键(未来管线若填充则采用),否则从已采集的 inputs/radar 实时派生,真无数据才回落「—」。
-        sentiment = inputs.get("sentiment") or {}
-        conf = sentiment.get("confidence_label") or self._data_confidence_label(inputs)
-        result.append({"label": "可信度", "value": conf, "tone": "neutral"})
+        result.append({"label": "数据覆盖", "value": self._data_confidence_label(inputs), "tone": "neutral"})
         quality = inputs.get("quality") or {}
         vp_label = (radar.get("volume_price_game") or {}).get("label")
         vol_label = quality.get("volume_label") or (vp_label if vp_label and vp_label != "未知" else "—")
@@ -1273,7 +1270,9 @@ class StockAnalysisSuite:
     @staticmethod
     def _data_confidence_label(inputs: Dict[str, Any]) -> str:
         """可信度:关键数据源到位程度(chip/capital_flow/models/fundamental 成功几项)。"""
-        n = sum(1 for k in ("chip", "capital_flow", "models", "fundamental") if inputs.get(k))
+        n = sum(1 for k in ("chip", "capital_flow", "models", "fundamental")
+                if isinstance(inputs.get(k), dict) and not inputs[k].get("error")
+                and any(v is not None for v in inputs[k].values()))
         if n >= 4:
             return "高"
         if n >= 2:
@@ -1356,14 +1355,17 @@ class StockAnalysisSuite:
                 "source": "数据不足 — 量化模型未产出信号",
             }
         total = raw_total
-        bullish = int(round(buy / total * 100))
-        bearish = int(round(sell / total * 100))
-        sideways = 100 - bullish - bearish
+        shares = [100 * v / total for v in (buy, sell, hold)]
+        counts = [int(s) for s in shares]
+        for i in sorted(range(3), key=lambda i: shares[i]-counts[i], reverse=True)[:100-sum(counts)]:
+            counts[i] += 1
+        bullish, bearish, sideways = counts
         return {
             "bullish": bullish,
             "bearish": bearish,
             "sideways": sideways,
-            "source": "30 量化模型多空票数归一化",
+            "source": f"{total} 个模型投票，观望表示未给出买卖方向，不能当作未来涨跌概率",
+            "kind": "vote_share",
         }
 
     def _ensure_ohlcv_daily(self, code: str) -> bool:
@@ -1493,16 +1495,18 @@ class StockAnalysisSuite:
             )
         raise FileNotFoundError(msg)
 
-    def _classify_market_regime(self) -> "tuple[str, float]":
+    def _classify_market_regime(self) -> "tuple[str, Optional[float]]":
         """Map sentiment-analyzer overall market reading → (regime, capital_flow_ratio).
 
-        regime ∈ {bull, sideways, bear}; ratio clamped to [0, 1].
+        Missing inputs yield (unknown, None). Otherwise the ratio is clamped to [0, 1].
         """
         try:
             analyzer = InvestorSentimentAnalyzer("000001")  # 任意代码触发整体大盘信息
             overall = analyzer.get_overall_market_sentiment() or {}
-            score = float(overall.get("sentiment_score", 50))
-            change_pct = float(overall.get("average_change_pct", 0))
+            score = _to_optional_float(overall.get("sentiment_score"))
+            change_pct = _to_optional_float(overall.get("avg_change_pct", overall.get("average_change_pct")))
+            if score is None or change_pct is None or overall.get("overall") == "数据不足":
+                return "unknown", None
             ratio = max(0.0, min(1.0, (score / 100.0) * 0.5 + (max(-2.0, min(2.0, change_pct)) + 2) / 4 * 0.5))
             if score >= 65 or change_pct >= 1.0:
                 regime = "bull"
@@ -1512,7 +1516,7 @@ class StockAnalysisSuite:
                 regime = "sideways"
             return regime, ratio
         except Exception:  # noqa: BLE001
-            return "sideways", 0.0
+            return "unknown", None
 
     def _run_quant_models(self, code: str, df: pd.DataFrame) -> Dict[str, int]:
         # 模型中文名来自 technical_analysis 各模型定义的 models_performance['中文名称']
@@ -1581,13 +1585,13 @@ class StockAnalysisSuite:
         expected_return_pct = round((upside_target - current) / current * 100, 1) if current else 0.0
         rr_ratio = round(expected_return_pct / max(0.1, drop_pct), 1)
 
-        scaled = [
-            {"label": "现价建仓",   "price": round(current, 2),          "position_pct": 10},
-            {"label": "浅回调加仓", "price": round(current - atr * 0.25, 2), "position_pct": 20},
-            {"label": "中度回调加仓","price": round(current - atr * 0.5, 2),  "position_pct": 30},
-            {"label": "深度回调加仓","price": round(current - atr * 1.0, 2),  "position_pct": 25},
-            {"label": "极限加仓",   "price": round(current - atr * 1.25, 2), "position_pct": 15},
-        ]
+        risks = []
+        if drop_pct >= 8:
+            risks.append(f"波动较大，1.5 倍 ATR 对应下行距离 {drop_pct:.1f}%")
+        if current < float(np.mean(close[-20:])):
+            risks.append("价格低于近 20 日均线，趋势修复尚未确认")
+        if rr_ratio < 1.5:
+            risks.append(f"波动情景的收益风险比仅 {rr_ratio:.1f}，需复核结构压力位")
         take_profit = [
             {"label": "第一止盈(目标位)", "price": upside_target,           "sell_pct": 30},
             {"label": "第二止盈(+15%)", "price": round(current * 1.15, 2),  "sell_pct": 30},
@@ -1606,10 +1610,10 @@ class StockAnalysisSuite:
                 "stop_loss": {"price": stop_price, "drop_pct": drop_pct, "basis": "ATR(20)×1.5 下沿"},
                 "risk_reward": {"ratio": f"1:{rr_ratio}", "expected_return_pct": expected_return_pct},
             },
-            "scaled_entry": scaled,
+            "scaled_entry": [],  # 仅由统一条件计划计算可用仓位，保留旧接口的列表类型。
             "tiered_take_profit": take_profit,
             "deep_signals": self._build_risk_deep_signals(close),
-            "hidden_risks": [],  # 留给后续任务填充
+            "hidden_risks": risks,
         }
 
     def _build_risk_deep_signals(self, close: "np.ndarray") -> list:
@@ -1659,7 +1663,7 @@ class StockAnalysisSuite:
 
     @staticmethod
     def _label_regime(regime: str) -> str:
-        return {"bull": "牛市趋势", "sideways": "震荡期", "bear": "熊市风险"}.get(regime, "震荡期")
+        return {"bull": "牛市趋势", "sideways": "震荡期", "bear": "熊市风险"}.get(regime, "数据不足")
 
     @staticmethod
     def _label_vp(score: int) -> str:
