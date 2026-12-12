@@ -329,11 +329,32 @@ def _trading_plan_kline(code):
     return payload or {}
 
 
+def _plan_opportunities():
+    from data_store.horizon_repo import plan_snapshot
+    report = plan_snapshot()
+    report["items"] = [_command_center_item_from_row(row) for row in report.get("items", [])]
+    return report
+
+
+def _plan_market_pulse():
+    from analysis.trading_plan import day
+    from data_store.connection import get_conn
+    from data_store.horizon_repo import close_evidence
+    pulse = MARKET_PULSE_SERVICE.payload() or {}
+    stamp = day((pulse.get("as_of") or {}).get("index"))
+    if stamp:
+        try:
+            return {**pulse, **close_evidence(get_conn(), stamp.isoformat())}
+        except Exception as exc:
+            logger.warning("操作计划无法读取大盘体检: %s", exc)
+    return pulse
+
+
 TRADING_PLAN_SERVICE = TradingPlanService(
     store_path=USER_ROOT / "config" / "trading_plans.json",
     watchlist=WATCHLIST_SERVICE.list_items,
-    opportunities=lambda: _command_center_report(),
-    market_pulse=lambda: MARKET_PULSE_SERVICE.payload(),
+    opportunities=_plan_opportunities,
+    market_pulse=_plan_market_pulse,
     holdings=_cc_holdings,
     quotes=WATCHLIST_SERVICE.quotes,
     kline=_trading_plan_kline,

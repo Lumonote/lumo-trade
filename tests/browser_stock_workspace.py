@@ -94,17 +94,17 @@ def suite_payload(code, marker=None):
     return result
 
 
-def render_desktop(source, base, integration=False):
+def render_desktop(source, base, integration=False, active_page="workspace_test"):
     env = Environment(loader=FileSystemLoader([str(source / "webui/templates"), str(base / "webui/templates")]),
                       autoescape=select_autoescape(["html"]))
     document = env.get_template("desktop.html").render(
-        active_page="workspace_test", page_title="工作台验收", page_subtitle="离线固定样本",
+        active_page=active_page, page_title="工作台验收", page_subtitle="离线固定样本",
         desktop_mode=True, pages={}, asset_v=lambda _: "offline-test",
     )
     # Keep production script order while excluding independent page features.
     def keep_script(match):
         tag = match.group(0)
-        scripts = "desktop_app|stock_workspace"
+        scripts = "desktop_app|stock_workspace|horizons"
         if integration:
             scripts += "|operations|price_chart|desktop_kline"
         return tag if re.search(r"/static/lumo_(?:" + scripts + r")\.js", tag) else ""

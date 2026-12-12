@@ -220,9 +220,9 @@ def save_recommendations(passed_stocks: List[Dict], report_date: str = None):
         record = {
             'report_date': report_date,
             'rank': i + 1,
-            'code': stock.get('stock_code', ''),
-            'name': stock.get('stock_name', ''),
-            'score': scoring.get('total_score', 0),
+            'code': stock.get('stock_code') or stock.get('code', ''),
+            'name': stock.get('name') or stock.get('stock_name', ''),
+            'score': stock.get('final_score', scoring.get('combined_score', scoring.get('total_score', 0))),
             'chase_risk': momentum.get('chase_risk_score', 0),
             'buy_signals': quant.get('buy_count', 0),
             'sell_signals': quant.get('sell_count', 0),
@@ -928,7 +928,7 @@ def main():
     parser.add_argument('--keep-smoke-data', action='store_true', help='冒烟测试后保留测试数据')
     parser.add_argument('--validate-candidate', help='对指定候选执行完整评分时间外回放')
     parser.add_argument('--holdout-cases', help='独立时间外完整候选池、输入快照和已验证收益JSON')
-    parser.add_argument('--top-k', type=int, default=3, help='候选验证每决策日选股数量')
+    parser.add_argument('--top-k', type=int, default=10, help='候选验证每决策日选股数量')
     parser.add_argument('--activate-candidate', help='显式激活通过验证的候选JSON')
     parser.add_argument('--validation', help='与候选哈希绑定的独立验证JSON')
 

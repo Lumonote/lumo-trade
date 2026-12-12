@@ -1347,6 +1347,8 @@ def trading_plans(request: Request) -> Response:
         payload = webui_core.TRADING_PLAN_SERVICE.overview(
             scope=_query_value(request, "scope", "watchlist"),
             code=_query_value(request, "code") or None,
+            horizon=_query_value(request, "horizon") or None,
+            run_id=_query_value(request, "run_id") or None,
             offset=webui_core._safe_int(_query_value(request, "offset"), 0, minimum=0) or 0,
             limit=webui_core._safe_int(_query_value(request, "limit"), 10, minimum=1, maximum=20) or 10,
         )
@@ -1955,6 +1957,16 @@ def scoring_health(request: Request) -> Response:
             recent_month=recent_month,
         ))
     except Exception as exc:  # noqa: BLE001
+        return _json_response({"available": False, "message": str(exc)}, status_code=500)
+
+
+@_native_get("/api/opportunity/horizons")
+def opportunity_horizons(request: Request) -> Response:
+    """最近一次市场扫描的分周期榜，旧记录仅作离线复算。"""
+    from data_store import horizon_repo
+    try:
+        return _json_response(horizon_repo.latest())
+    except Exception as exc:
         return _json_response({"available": False, "message": str(exc)}, status_code=500)
 
 

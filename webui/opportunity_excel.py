@@ -264,8 +264,8 @@ OVERVIEW_COLUMNS = [
 
 RADAR_COLUMNS = [
     "代码", "名称", "主力阶段分", "主力阶段标签", "市场周期分", "量价博弈分",
-    "筹码结构分", "业绩预期分", "控盘度", "量化活跃度", "看多%", "看空%", "震荡%",
-    "可信度", "量能质量", "筹码集中度", "技术趋势",
+    "筹码结构分", "业绩预期分", "控盘度", "量化活跃度", "看多%", "看空%", "观望%",
+    "数据覆盖", "量能质量", "筹码集中度", "技术趋势",
 ]
 
 RISK_PLAN_COLUMNS = ["代码", "名称", "计划", "档位", "价格", "仓位/卖出%", "说明"]
@@ -287,6 +287,7 @@ def _overview_row(node: dict, suite: dict | None) -> dict:
     tp = _get(suite, "risk_control", "tiered_take_profit") or []
     stop = _get(suite, "risk_control", "execution_plan", "stop_loss") or {}
     rr = _get(suite, "risk_control", "execution_plan", "risk_reward") or {}
+    action = derive_action(node, suite)
     return {
         "排名": node.get("score_rank") or node.get("report_rank"),
         "代码": node.get("stock_code"),
@@ -294,13 +295,13 @@ def _overview_row(node: dict, suite: dict | None) -> dict:
         "所属板块": node.get("sector"),
         "综合评分": _num(node.get("score")),
         "评级": node.get("rating"),
-        "建议操作": derive_action(node, suite),
+        "建议操作": "待计划复核" if action == "买入" else action,
         "一句话逻辑": _one_line_logic(node),
         "当前态势": _get(suite, "quant_matrix", "current_posture"),
         "主力阶段": _get(suite, "overview", "radar", "main_force_phase", "label"),
         "大盘周期": _key_signal_value(suite, "大盘周期"),
-        "仓位上限": _key_signal_value(suite, "仓位上限"),
-        "现价": (scaled[0].get("price") if scaled else None),
+        "仓位上限": _key_signal_value(suite, "仓位核算") or _key_signal_value(suite, "仓位上限"),
+        "现价": _get(suite, "risk_control", "price_basis", "current_price") or (scaled[0].get("price") if scaled else None),
         "止损价": stop.get("price"),
         "止损幅度%": stop.get("drop_pct"),
         "第一目标价": (tp[0].get("price") if tp else None),
@@ -337,8 +338,8 @@ def _radar_row(node: dict, suite: dict | None) -> dict:
         "量化活跃度": _score("quant_activity"),
         "看多%": scen.get("bullish"),
         "看空%": scen.get("bearish"),
-        "震荡%": scen.get("sideways"),
-        "可信度": _key_signal_value(suite, "可信度"),
+        "观望%": scen.get("sideways"),
+        "数据覆盖": _key_signal_value(suite, "数据覆盖") or _key_signal_value(suite, "可信度"),
         "量能质量": _key_signal_value(suite, "量能质量"),
         "筹码集中度": _key_signal_value(suite, "筹码集中度"),
         "技术趋势": _key_signal_value(suite, "技术趋势"),
@@ -424,15 +425,15 @@ def _glossary_rows() -> list[dict]:
     g = [
         ("综合评分", "0-100 的机会综合得分", "越高越好；≥85 顶级", "机会挖掘评分引擎"),
         ("评级", "S/A/B/C 四档", "S≥85 A≥78 B≥70 C<70", "评分阈值"),
-        ("建议操作", "买入/观望/回避（自动派生）",
-         "回避=评级C或降级或评分<60；观望=偏空/追高≥80/卖出≥3；买入=评级≥A且偏多且看多≥看空", "派生规则 §5.1"),
+        ("建议操作", "待计划复核 / 观望 / 回避",
+         "高分候选仍需复核大盘、板块、触发条件和可用额度。资料不足时无法确认信号。", "挖掘评分及个股分析"),
         ("主力阶段", "主力资金所处阶段", "强势主导>中性>派发", "个股分析雷达"),
         ("市场周期", "大盘所处周期", "上行>震荡>下行", "个股分析雷达"),
         ("量价博弈", "多空力量对比", "多头占优更好", "个股分析雷达"),
         ("筹码结构", "筹码分布健康度", "集中且低位更好", "个股分析雷达"),
         ("业绩预期", "基本面预期分", "越高越好", "个股分析雷达"),
         ("控盘度", "主力控盘程度(0-100)", "适度控盘(50-70)较健康，过高有风险", "筹码分布"),
-        ("情景概率", "看多/看空/震荡 %", "看多>看空更积极", "30 量化模型多空票数归一"),
+        ("模型方向票", "看多 / 看空 / 观望 %", "观望表示未给方向，票数占比不能解释为未来涨跌概率", "量化模型投票"),
         ("当前态势", "量化矩阵综合态势", "强势多头>震荡偏多>震荡>偏空", "量化模型矩阵"),
         ("RSI", "相对强弱指标(0-100)", "≥80 超买偏热，40-50 黄金区", "技术指标"),
         ("追高风险", "追高程度评分", "≥80 高危红线，≥60 偏高", "评分引擎"),
@@ -443,13 +444,13 @@ def _glossary_rows() -> list[dict]:
         ("最大回撤", "区间内最大跌幅%", "≤-20% 红线，≤-15% 警示", "风控 deep_signals"),
         ("年化波动率%", "60 日年化波动", "越低越稳", "风控 deep_signals"),
         ("夏普比率", "风险调整后收益", "越高越好；>1 较优", "风控 deep_signals"),
-        ("仓位上限", "建议最大持仓比例", "据大盘周期与个股风险给出", "个股分析关键信号"),
+        ("仓位上限", "模拟账户单票上限", "以操盘风控中的实时可用额度为准", "条件操作计划"),
         ("龙虎榜", "是否上榜及机构席位", "机构净买为正偏积极", "龙虎榜数据"),
         ("陆股通", "北向资金持股", "占比上升偏积极", "陆股通数据"),
         ("集中度(90/70%)", "90%/70% 筹码成本集中度", "越低越集中，换手风险小", "筹码分布"),
         ("降级标记", "该股复算所用数据是否降级", "降级时分数封顶，仅供参考", "评分引擎"),
         ("数据不足", "该项数据离线/限流未取到", "非报错，与个股分析页一致", "—"),
-        ("颜色图例", "红涨绿跌(涨幅)；评分蓝深→灰浅；风险越危险越橙红；建议买入红/观望黄/回避灰",
+        ("颜色图例", "红涨绿跌(涨幅)，评分蓝深→灰浅，风险越危险越橙红，观望黄/回避灰",
          "见各列底色", "样式规则 §6"),
     ]
     return [{"指标": k, "白话含义": v, "怎么读": r, "数据来源": s} for k, v, r, s in g]
@@ -481,7 +482,7 @@ def _radar_style() -> dict:
     return {
         "freeze_panes": "C2",
         "header_bold": True,
-        "percent_columns": ["看多%", "看空%", "震荡%"],
+        "percent_columns": ["看多%", "看空%", "观望%"],
         "color_rules": [
             {"column": "主力阶段分", "kind": "score"},
             {"column": "控盘度", "kind": "score"},

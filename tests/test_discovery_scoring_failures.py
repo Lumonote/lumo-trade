@@ -140,12 +140,17 @@ def test_report_renders_partial_failure_notice_and_valid_score(tmp_path, monkeyp
     row = _valid()
     row.update({'name': '测试公司', 'passed': True, 'final_score': 70, 'rating': 'B'})
     row['scoring_result']['details']['sector'] = {'sector_name': '测试行业'}
-    gen.generate_report([row], run_meta={'scored_ok': 1, 'scored_failed': 1, 'analyzed': 1})
+    from analysis.horizon_ranking import build_board
+    board = build_board([], [], [], {}, {'fresh': False})
+    meta = {'scored_ok': 1, 'scored_failed': 1, 'analyzed': 1, 'extra': {'horizons': board}}
+    gen.generate_report([row], run_meta=meta)
 
     content = Path(gen.latest_top_report_path).read_text(encoding='utf-8')
     assert '有效评分 1 只，评分失败 1 只；失败结果未进入推荐及排名' in content
     assert '"scored_ok": 1, "scored_failed": 1' in content
     assert '<td style="text-align: center;">70.00</td>' in content
+    assert '分周期选股验证' in content and '10 日' in content
+    assert meta['extra']['thresholds']['S'] == 85
     sidecar = json.loads(Path(gen.latest_top_report_path).with_suffix('.signals.json').read_text(encoding='utf-8'))
     assert sidecar[0]['total_score'] == 70
     network.assert_not_called()
