@@ -413,6 +413,35 @@ textarea {
   line-height: 1.6;
 }
 
+@media (min-width: 1181px) {
+  .sidebar {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    padding: 14px 12px;
+  }
+
+  .brand {
+    min-height: 48px;
+  }
+
+  .nav {
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .nav a {
+    min-height: 36px;
+    padding: 6px 9px;
+  }
+
+  .nav .market-cloud-menu {
+    min-height: 112px;
+    margin-bottom: 4px;
+  }
+}
+
 .content {
   min-width: 0;
   padding: 22px 24px 28px;

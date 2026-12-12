@@ -137,6 +137,129 @@ def test_scope_selector_does_not_change_when_stock_modal_opens(browser):
     page.close()
 
 
+def test_long_answer_stays_inside_scrollable_message_area(browser):
+    page = assistant_page(browser)
+    long_answer = "市场宽度已返回。" + "\n" + ("查询结果按日期与来源分别说明。" * 80)
+    page.locator("#lumoAgentMessages").evaluate("""(element, answer) => {
+      const article = document.createElement('article');
+      article.className = 'lumo-agent-message assistant';
+      article.textContent = answer;
+      element.replaceChildren(article);
+    }""", long_answer)
+    page.locator("#lumoAgentToggle").click()
+
+    scope = page.locator("#lumoAgentScope").bounding_box()
+    messages = page.locator("#lumoAgentMessages").bounding_box()
+    form = page.locator("#lumoAgentForm").bounding_box()
+    assert scope and messages and form
+    assert messages["y"] >= scope["y"] + scope["height"]
+    assert messages["y"] + messages["height"] <= form["y"]
+    assert page.locator("#lumoAgentMessages").evaluate(
+        "element => element.scrollHeight > element.clientHeight"
+    )
+    page.close()
+
+
+def test_old_history_with_raw_reasoning_is_not_restored(browser):
+    page = browser.new_page(viewport={"width": 1100, "height": 800})
+    panel = (ROOT / "webui/templates/agent_assistant_panel.html").read_text(encoding="utf-8")
+    styles = (ROOT / "webui/static/lumo_agent_assistant.css").read_text(encoding="utf-8")
+    script = (ROOT / "webui/static/lumo_agent_assistant.js").read_text(encoding="utf-8")
+    page.route("https://assistant.test/**", lambda route: route.fulfill(
+        status=200,
+        content_type="text/html",
+        body=f"<!doctype html><html><body data-page='features'>{panel}</body></html>",
+    ))
+    page.goto("https://assistant.test/")
+    page.evaluate("""() => sessionStorage.setItem(
+      'lumo-agent-history:v2:all',
+      JSON.stringify([{role: 'assistant', content: '内部推演：amount 为 null。'}])
+    )""")
+    page.add_style_tag(content=styles)
+    page.add_script_tag(content=script)
+
+    assert page.locator("#lumoAgentMessages .lumo-agent-message.assistant").count() == 0
+    assert page.locator(".lumo-agent-welcome").count() == 1
+    page.close()
+
+
+def test_desktop_sidebar_menu_shrinks_and_scrolls_on_short_screens(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 420})
+    stylesheet = (ROOT / "webui/static/lumo_desktop.css").read_text(encoding="utf-8")
+    links = "".join(f"<a href='#'>菜单项 {index}</a>" for index in range(12))
+    page.set_content(
+        "<!doctype html><html><body style='padding:0'>"
+        "<div class='app-shell'><aside class='sidebar'>"
+        "<div class='brand'><h1 class='brand-title'>Lumo Trade</h1>"
+        "<p class='brand-note'>智能投研控制台</p></div>"
+        f"<nav class='nav'><a class='market-cloud-menu' href='#'>大盘云图</a>{links}</nav>"
+        "<div class='sidebar-foot'>市场分析 · 报告 · 配置</div>"
+        "</aside><main class='content'></main></div></body></html>"
+    )
+    page.add_style_tag(content=stylesheet)
+
+    nav = page.locator(".sidebar .nav")
+    assert nav.evaluate("element => element.scrollHeight > element.clientHeight")
+    assert nav.evaluate("element => getComputedStyle(element).overflowY") == "auto"
+    assert nav.locator("a").nth(1).evaluate("element => element.getBoundingClientRect().height") < 40
+    assert nav.locator(".market-cloud-menu").evaluate(
+        "element => element.getBoundingClientRect().height"
+    ) < 132
+
+    nav.evaluate("element => { element.scrollTop = element.scrollHeight; }")
+    last_link = nav.locator("a").last.bounding_box()
+    nav_bounds = nav.bounding_box()
+    footer = page.locator(".sidebar-foot").bounding_box()
+    assert last_link and nav_bounds and footer
+    assert last_link["y"] + last_link["height"] <= nav_bounds["y"] + nav_bounds["height"] + 1
+    assert footer["y"] + footer["height"] <= 420
+    page.close()
+
+
+def test_query_sends_visible_page_metrics_as_context(browser):
+    page = assistant_page(
+        browser,
+        page_body=(
+            "<main class='content'><style>.offscreen-data{display:none}</style>"
+            "<h1>大盘体检</h1><section>市场温度 47/100\n判断 中性</section>"
+            "<section class='offscreen-data'>隐藏的旧指标</section></main>"
+        ),
+    )
+
+    page.evaluate("""() => {
+      window.fetch = async (_url, options) => {
+        window.agentRequest = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            answer: '页面市场温度为47分，处于中性区间。',
+            evidence: [{
+              label: '查询指数日线', status: 'ok', data_nature: 'historical_snapshot',
+              as_of: {date: '2026-06-02'}, source: 'market_daily', coverage: {rows: 4},
+              limitations: []
+            }]
+          })
+        };
+      };
+    }""")
+    page.locator("#lumoAgentToggle").click()
+    page.locator("#lumoAgentScope").select_option("page:market_health")
+    page.locator("#lumoAgentQuestion").fill("结合页面数据说明当前市场状态")
+    page.locator("#lumoAgentSubmit").click()
+    page.get_by_text("页面市场温度为47分，处于中性区间。", exact=True).wait_for()
+
+    request = page.evaluate("window.agentRequest")
+    assert "市场温度 47/100" in request["display"]
+    assert "判断 中性" in request["display"]
+    assert "隐藏的旧指标" not in request["display"]
+    evidence = page.locator(".lumo-agent-evidence").inner_text()
+    assert "指数日线历史快照" in evidence
+    assert "market_daily" not in evidence
+    assert '"rows":4' not in evidence
+    page.close()
+
+
 def test_desktop_blob_download_is_forwarded_to_native_save_dialog(browser):
     page = browser.new_page()
     script = (ROOT / "webui/static/lumo_downloads.js").read_text(encoding="utf-8")
