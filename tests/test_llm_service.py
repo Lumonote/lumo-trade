@@ -65,6 +65,27 @@ def test_provider_accepts_request_specific_system_prompt(mock_post):
     assert payload["messages"][0] == {"role": "system", "content": system_prompt}
 
 
+@patch("analysis.llm_service.requests.post")
+def test_provider_does_not_expose_reasoning_when_final_answer_is_missing(mock_post):
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "choices": [{"message": {
+            "content": "",
+            "reasoning_content": "内部推演：原始字段 amount 为 null。",
+        }}]
+    }
+    mock_post.return_value = response
+
+    ok, text = _provider().call_api("查询市场数据", _model_cfg())
+
+    assert ok is False
+    assert "API返回格式异常" in text
+    assert "内部推演" not in text
+    assert "amount" not in text
+
+
 @patch("analysis.llm_service.time.sleep", return_value=None)
 @patch("analysis.llm_service.requests.post")
 def test_transient_ssl_eof_is_retried_without_retry_enabled(mock_post, _sleep):

@@ -107,7 +107,11 @@
       }
       var value = JSON.parse(raw || "[]");
       return Array.isArray(value) ? value.filter(function (item) {
-        return item && (item.role === "user" || item.role === "assistant") && typeof item.content === "string";
+        if (!item || (item.role !== "user" && item.role !== "assistant") || typeof item.content !== "string") {
+          return false;
+        }
+        if (item.role === "user") return true;
+        return !/(内部推演|推理过程|思维链|reasoning_content|chain\.of\.thought|status\s+error|data\s+null|\bnull\b|\b(?:amount|open|high|low|close|volume|vol|error|status|coverage)\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|```)/i.test(item.content);
       }).map(function (item) {
         return { role: item.role, content: item.content, evidence: Array.isArray(item.evidence) ? item.evidence.slice(0, 3) : [] };
       }).slice(-24) : [];
@@ -116,6 +120,65 @@
 
   function saveHistory(key, items) {
     try { sessionStorage.setItem(historyStorageKey(key), JSON.stringify(items.slice(-24))); } catch (_error) {}
+  }
+
+  function collectPageDisplay() {
+    var source = document.querySelector(".content") || document.querySelector("main") || document.body;
+    var copy = source.cloneNode(true);
+    var originalElements = [source].concat(Array.prototype.slice.call(source.querySelectorAll("*")));
+    var copiedElements = [copy].concat(Array.prototype.slice.call(copy.querySelectorAll("*")));
+    originalElements.forEach(function (element, index) {
+      var style = window.getComputedStyle(element);
+      if (element.hidden || element.getAttribute("aria-hidden") === "true" ||
+          style.display === "none" || style.visibility === "hidden") {
+        copiedElements[index].remove();
+      }
+    });
+    copy.querySelectorAll(
+      ".topbar, nav, button, input, select, textarea, script, style, " +
+      ".lumo-agent-panel, [hidden], [aria-hidden='true']"
+    ).forEach(function (element) { element.remove(); });
+    return String(copy.innerText || copy.textContent || "")
+      .replace(/[\t\u00a0 ]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 6000);
+  }
+
+  function formatCoverage(coverage) {
+    if (!coverage || typeof coverage !== "object") return "";
+    var labels = {
+      rows: "记录数", tables: "数据表数", sections_with_data: "有数据模块",
+      sections_total: "模块总数", available: "可用", total: "总数", fresh: "较新",
+      stale: "过期", missing: "缺失", stocks: "股票数", days: "交易日数",
+      amount_days: "成交额覆盖日数", pct_count: "涨跌幅覆盖数", flow_count: "资金流覆盖数"
+    };
+    return Object.keys(coverage).map(function (key) {
+      var value = coverage[key];
+      if (value === null || value === "" || typeof value === "object") return "";
+      return (labels[key] || "覆盖项") + " " + String(value);
+    }).filter(Boolean).join("、");
+  }
+
+  function sourceLabel(source) {
+    return ({
+      "market_daily": "指数日线历史快照",
+      "moneyflow_dc(top_n=0)": "全市场涨跌幅历史快照",
+      "moneyflow_dc": "个股资金流历史快照",
+      "daily_basic": "估值与换手率历史快照",
+      "ohlcv(1d,qfq)": "个股前复权日线历史快照",
+      "financial_statement": "本地财报缓存",
+      "dragon_tiger_inst": "龙虎榜机构席位历史记录",
+      "ohlcv,daily_basic,moneyflow_dc,dragon_tiger_inst": "个股多来源历史事实",
+      "hsgt_individual": "沪深港通持股历史快照",
+      "top10_floatholders": "十大流通股东报告期数据",
+      "stk_holdernumber": "股东户数报告期数据",
+      "jgdy_detail": "机构调研历史记录",
+      "fund_hold_detail": "基金持仓报告期数据",
+      "inventory": "本地数据状态汇总",
+      "sync_log": "数据源同步记录",
+      "kv_cache,sentiment_cache": "本地缓存更新时间"
+    })[source] || (source ? "本地业务数据" : "");
   }
 
   function scrollToBottom() { messages.scrollTop = messages.scrollHeight; }
@@ -142,19 +205,20 @@
         var dates = item.as_of && typeof item.as_of === "object" ? Object.keys(item.as_of).filter(function (key) {
           return item.as_of[key] !== null && item.as_of[key] !== "";
         }).map(function (key) {
-          return key + " " + String(item.as_of[key]);
+          var label = {date: "数据日期", quarter: "报告期"}[key] || "数据日期";
+          return label + " " + String(item.as_of[key]);
         }).join(" · ") : "";
-        var coverage = item.coverage && Object.keys(item.coverage).length ? JSON.stringify(item.coverage) : "";
+        var coverage = formatCoverage(item.coverage);
         var nature = {
           historical_snapshot: "历史快照",
           live_quote: "实时行情",
           reference_data: "参考数据",
           mixed: "混合时点",
           not_available: "数据不可用"
-        }[item.data_nature] || item.data_nature || "";
-        var status = { ok: "已返回", limited: "覆盖有限", no_data: "无数据", error: "查询错误" }[item.status] || item.status || "";
-        row.textContent = [item.label || (item.skill + "/" + item.function), status, nature, dates,
-          item.source ? "来源 " + item.source : "", coverage ? "覆盖 " + coverage : ""]
+        }[item.data_nature] || "";
+        var status = { ok: "已返回", limited: "覆盖有限", no_data: "无数据", error: "查询错误" }[item.status] || "";
+        row.textContent = [item.label || "本地业务数据", status, nature, dates,
+          item.source_label || sourceLabel(item.source), coverage]
           .filter(Boolean).join(" · ");
         evidenceBox.appendChild(row);
         if (Array.isArray(item.limitations)) item.limitations.forEach(function (limitation) {
@@ -494,6 +558,7 @@
           page: requestContext.scope === "page" ? requestContext.page : "features",
           area: requestContext.area,
           filters: requestContext.scope === "page" ? pageFilters(requestContext.page) : {},
+          display: requestContext.scope === "page" ? collectPageDisplay() : "",
           history: priorHistory
         })
       });

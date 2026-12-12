@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 from webui.services import agent_assistant_service as assistant
 
 
@@ -75,6 +77,118 @@ def test_latest_query_ignores_empty_date_argument(monkeypatch, tmp_path):
 
     assert status == 200
     assert payload["evidence"][0]["as_of"] == {"date": "2026-06-02"}
+
+
+@pytest.mark.parametrize("summary_response", [
+    (False, "内部推演：data 为 null，所以不要展示这些字段。"),
+    (True, "可能算力分析恒事类。成交额 amount null all 7。probably percent。"),
+])
+def test_internal_model_output_returns_a_clean_page_summary(monkeypatch, tmp_path, summary_response):
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    monkeypatch.setitem(
+        assistant.REGISTRY["market-overview-query"],
+        "index_daily",
+        lambda _args: {
+            "skill": "market-overview-query",
+            "function": "index_daily",
+            "status": "ok",
+            "data_nature": "historical_snapshot",
+            "as_of": {"date": "2026-06-02"},
+            "source": "market_daily",
+            "coverage": {"rows": 4},
+            "data": [],
+            "limitations": ["market_daily 的 pct_change 仅用于历史复核。"],
+        },
+    )
+    replies = iter([
+        (True, json.dumps({"calls": [{
+            "skill": "market-overview-query",
+            "function": "index_daily",
+            "arguments": {},
+        }], "clarification": ""})),
+        summary_response,
+    ])
+    monkeypatch.setattr(assistant, "_call_llm", lambda _prompt, _model: next(replies))
+
+    payload, status = assistant.query_assistant({
+        "question": "最新指数情况如何？",
+        "scope": "page",
+        "page": "market_health",
+        "display": "市场温度 47/100\n判断 中性",
+    })
+
+    assert status == 200
+    assert payload["summary_available"] is False
+    assert payload["answer"] == "页面当前展示：市场温度 47/100 判断 中性。查询已执行，具体日期与指标请以页面数据为准。"
+    assert "内部推演" not in payload["answer"]
+    assert "data 为 null" not in payload["answer"]
+
+
+def test_summary_uses_visible_page_values_and_domain_language(monkeypatch, tmp_path):
+    prompts = []
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    monkeypatch.setitem(
+        assistant.REGISTRY["market-overview-query"],
+        "index_daily",
+        lambda _args: {
+            "skill": "market-overview-query",
+            "function": "index_daily",
+            "status": "ok",
+            "data_nature": "historical_snapshot",
+            "as_of": {"date": "2026-06-02"},
+            "source": "market_daily",
+            "coverage": {"rows": 4},
+            "data": {"up_ratio": 0.4899, "mean_pct_change": 0.146},
+            "limitations": ["market_daily 的 pct_change 仅用于历史复核。"],
+        },
+    )
+    replies = iter([
+        (True, json.dumps({"calls": [{
+            "skill": "market-overview-query",
+            "function": "index_daily",
+            "arguments": {},
+        }], "clarification": ""})),
+        (True, "页面市场温度为47分，处于中性区间。"),
+    ])
+
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return next(replies)
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+
+    payload, status = assistant.query_assistant({
+        "question": "结合页面数据说明当前市场状态",
+        "scope": "page",
+        "page": "market_health",
+        "display": "市场温度 47/100\n判断 中性",
+    })
+
+    assert status == 200
+    assert payload["answer"] == "页面市场温度为47分，处于中性区间。"
+    assert "市场温度 47/100" in prompts[1]
+    assert "不输出代码、数据库字段名、JSON 或原始错误" in prompts[1]
+    assert "只输出面向用户的最终答复" in prompts[1]
+    assert "指数日线历史快照" in prompts[1]
+    assert "market_daily" not in prompts[1]
+    assert '"日期":"2026-06-02"' in prompts[1]
+    assert "记录数" in prompts[1]
+    assert "上涨占比" in prompts[1]
+    assert "平均涨跌幅（%）" in prompts[1]
+    assert "up_ratio" not in prompts[1]
+    assert "mean_pct_change" not in prompts[1]
+    assert "指数日线数据" in payload["evidence"][0]["limitations"][0]
+    assert "pct_change" not in payload["evidence"][0]["limitations"][0]
+
+    model_result = assistant._result_for_model({
+        "skill": "market-overview-query",
+        "function": "market_daily_snapshot",
+        "status": "ok",
+        "as_of": {"date": "2026-06-02"},
+    })
+    assert "market_daily" not in json.dumps(model_result, ensure_ascii=False)
 
 
 def test_current_menu_rejects_tool_outside_page_skill_allowlist(monkeypatch, tmp_path):
