@@ -52,7 +52,8 @@ def test_market_regime_limits(level, cap, single):
                     [{"market_value": 10000}], today=TODAY)
     assert m["total_cap_pct"] == cap
     assert m["single_cap_pct"] == single
-    assert m["new_budget_pct"] == max(0, cap - 10)
+    assert m["new_budget_pct"] == (max(0, cap - 10) if single else 0)
+    assert m["entry_allowed"] == (single > 0)
 
 
 def test_unknown_and_stale_market_block_entries():

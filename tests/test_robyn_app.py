@@ -32,6 +32,7 @@ def test_robyn_route_manifest_contains_native_routes(robyn_module):
         ("GET", "/api/stock-kline/:stock_code"),
         ("GET", "/api/stock-context/:stock_code"),
         ("POST", "/api/opportunity-discovery/start"),
+        ("GET", "/api/opportunity/horizons"),
         ("POST", "/api/batch-analysis/start"),
         ("POST", "/api/pattern-search/match"),
         ("POST", "/api/pattern-search/refresh"),

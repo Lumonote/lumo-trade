@@ -481,7 +481,7 @@ def test_export_opportunity_canvas_excel_without_hot_sector_snapshot(tmp_path, m
     assert enriched[ov_header.index("现价")] == 30.8
     assert enriched[ov_header.index("止损价")] == 28.5
     assert enriched[ov_header.index("盈亏比")] == "1:2.6"
-    assert enriched[ov_header.index("建议操作")] in ("买入", "观望", "回避")
+    assert enriched[ov_header.index("建议操作")] in ("待计划复核", "观望", "回避")
 
     # 报告信息:折算覆盖率字段
     info_header = list(wb["报告信息"].iter_rows(values_only=True))[0]

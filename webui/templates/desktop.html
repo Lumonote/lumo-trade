@@ -7,6 +7,9 @@
     <script async src="https://cdn.plot.ly/plotly-2.32.0.min.js" charset="utf-8"></script>
     <link rel="stylesheet" href="/static/lumo_desktop.css?v={{ asset_v('lumo_desktop.css') }}" />
     <link rel="stylesheet" href="/static/lumo_stock_workspace.css?v={{ asset_v('lumo_stock_workspace.css') }}" />
+    {% if active_page == 'workbench' %}
+    <link rel="stylesheet" href="/static/lumo_horizons.css?v={{ asset_v('lumo_horizons.css') }}" />
+    {% endif %}
     <link rel="stylesheet" href="/static/lumo_operations.css?v={{ asset_v('lumo_operations.css') }}" />
     <link rel="stylesheet" href="/static/lumo_price_chart.css?v={{ asset_v('lumo_price_chart.css') }}" />
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
@@ -739,6 +742,17 @@
                   </div>
                 </form>
               </div>
+            </section>
+
+            <section class="panel" id="opportunityHorizons" aria-label="分周期选股">
+              <div class="panel-header">
+                <h2 class="panel-title">分周期选股</h2>
+                <div class="panel-header-actions">
+                  <a class="button secondary compact" href="/desktop/market_health">大盘体检</a>
+                  <button class="button secondary compact" data-hz-refresh type="button">读取最新结果</button>
+                </div>
+              </div>
+              <div class="panel-body" data-hz-body aria-live="polite">读取最近一次市场扫描…</div>
             </section>
 
             <section class="grid two">
@@ -1565,7 +1579,7 @@
             <button data-suite-tab="volume_price_game"   class="suite-tab" type="button">量价博弈</button>
             <button data-suite-tab="chip_structure"      class="suite-tab" type="button">筹码结构</button>
             <button data-suite-tab="performance"         class="suite-tab" type="button">业绩预期</button>
-            <button data-suite-tab="probability"         class="suite-tab" type="button">概率推演</button>
+            <button data-suite-tab="probability"         class="suite-tab" type="button">模型方向分布</button>
             <button data-suite-tab="risk_control"        class="suite-tab" type="button">操盘风控</button>
             <button data-suite-tab="limit_up_screening"  class="suite-tab" type="button">涨停筛选</button>
             <button data-suite-tab="main_force_deep"     class="suite-tab" type="button">主力深度</button>
@@ -1790,6 +1804,9 @@
     <script src="/static/lumo_desktop_app.js?v={{ asset_v('lumo_desktop_app.js') }}"></script>
     <script src="/static/lumo_scoring_audit.js?v={{ asset_v('lumo_scoring_audit.js') }}"></script>
     <script src="/static/lumo_stock_workspace.js?v={{ asset_v('lumo_stock_workspace.js') }}"></script>
+    {% if active_page == 'workbench' %}
+    <script src="/static/lumo_horizons.js?v={{ asset_v('lumo_horizons.js') }}"></script>
+    {% endif %}
     {% if active_page == 'stock_journal' %}
     <script src="/static/lumo_stock_journal.js?v={{ asset_v('lumo_stock_journal.js') }}"></script>
     {% endif %}

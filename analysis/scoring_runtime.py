@@ -17,7 +17,7 @@ from pathlib import Path
 from analysis.scoring_rules import RULESET_VERSION
 
 SCHEMA_VERSION = 2
-VALIDATION_METHOD = "point_in_time_full_scorer_holdout_v1"
+VALIDATION_METHOD = "point_in_time_full_scorer_holdout_v2"
 MIN_VALIDATION_SAMPLES = 30
 MIN_VALIDATION_DAYS = 10
 SCORING_CODE_FILES = (
@@ -172,8 +172,15 @@ def validate_holdout(config: dict, evidence: dict) -> None:
     delta = evidence.get("mean_daily_net_return_delta")
     lower = evidence.get("delta_ci95_lower")
     if (not isinstance(delta, (int, float)) or not math.isfinite(delta) or delta <= 0
-            or not isinstance(lower, (int, float)) or not math.isfinite(lower) or lower < 0):
+            or not isinstance(lower, (int, float)) or not math.isfinite(lower) or lower <= 0):
         raise ValueError("holdout does not demonstrate a positive improvement")
+    metrics = [evidence.get(key) for key in ('baseline_win_rate', 'candidate_win_rate',
+               'candidate_mean_net_return', 'baseline_tail_mean', 'candidate_tail_mean')]
+    if not all(type(v) in (float, int) and math.isfinite(v) for v in metrics):
+        raise ValueError("missing net return, win rate or downside evidence")
+    original, improved, net, base_tail, tail = metrics
+    if not (0 <= original < improved <= 1 and net > 0 and tail >= base_tail):
+        raise ValueError("holdout must improve wins and profitability without worsening downside")
     if not evidence.get("dataset_hash"):
         raise ValueError("holdout dataset fingerprint is required")
 

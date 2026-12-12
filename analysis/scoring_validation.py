@@ -61,7 +61,7 @@ def _archived_pool(report: str, manifest: dict) -> dict:
     return snapshots
 
 
-def validate_scoring_candidate(candidate_path: str, cases_path: str, *, top_k: int = 3,
+def validate_scoring_candidate(candidate_path: str, cases_path: str, *, top_k: int = 10,
                               validation_path: str | None = None) -> dict:
     """Replay a frozen candidate once on later full pools and write gate evidence.
 
@@ -199,11 +199,14 @@ def validate_scoring_candidate(candidate_path: str, cases_path: str, *, top_k: i
         if len(pool['rows']) < top_k:
             raise ValueError('decision pool cannot fill the configured selection size')
     daily = []
+    trades = [[], []]
     for day, pool in sorted(pools.items()):
         # Deterministic symbol tie-break; no realized return enters selection.
         selections = [sorted(pool['rows'], key=lambda row: (-row[1][i], row[0]))[:top_k]
                       for i in range(2)]
         means = [float(np.mean([row[2] for row in rows])) for rows in selections]
+        for series, selected in zip(trades, selections):
+            series.extend(row[2] for row in selected)
         daily.append({'entry_date': day.isoformat(), 'baseline_net_return': means[0],
                       'candidate_net_return': means[1], 'delta': means[1] - means[0],
                       'baseline_codes': [row[0] for row in selections[0]],
@@ -218,6 +221,10 @@ def validate_scoring_candidate(candidate_path: str, cases_path: str, *, top_k: i
         indices = np.concatenate([(start + np.arange(5)) % len(deltas) for start in starts])[:len(deltas)]
         draws.append(float(deltas[indices].mean()))
     lower = float(np.quantile(draws, 0.025))
+    base_win, candidate_win = [float(np.mean(np.array(values) > 0)) for values in trades]
+    base_tail, candidate_tail = [float(np.mean(sorted(values)[:math.ceil(len(values)*.1)]))
+                                 for values in trades]
+    net = float(np.mean(trades[1]))
     evidence = {
         'method': VALIDATION_METHOD, 'candidate_hash': candidate['candidate_hash'],
         'ruleset_version': RULESET_VERSION, 'validated_at': date.today().isoformat(),
@@ -227,11 +234,15 @@ def validate_scoring_candidate(candidate_path: str, cases_path: str, *, top_k: i
         'decision_days': len(pools), 'snapshot_coverage': 1.0, 'verified_outcome_coverage': 1.0,
         'verified_execution_coverage': 1.0,
         'top_k': top_k, 'mean_daily_net_return_delta': float(deltas.mean()),
+        'baseline_win_rate': base_win, 'candidate_win_rate': candidate_win,
+        'candidate_mean_net_return': net, 'baseline_tail_mean': base_tail,
+        'candidate_tail_mean': candidate_tail,
         'delta_ci95_lower': lower, 'confidence_method': 'circular_block_bootstrap_5_sessions_2000',
         'dataset_hash': hashlib.sha256(json.dumps(dataset, sort_keys=True, allow_nan=False,
                                                  separators=(',', ':')).encode()).hexdigest(),
         'daily_comparisons': daily,
-        'passed': bool(deltas.mean() > 0 and lower >= 0),
+        'passed': bool(deltas.mean() > 0 and lower > 0 and net > 0
+                       and candidate_win > base_win and candidate_tail >= base_tail),
         'limitation': '固定候选单次时间外比较；重复试验同一验证集会使样本外证据失效。',
     }
     if evidence['passed']:

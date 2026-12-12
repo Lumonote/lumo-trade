@@ -71,16 +71,23 @@ def market_plan(pulse, account=None, positions=None, *, today):
     used = invested / equity * 100 if equity and equity > 0 else None
     cash = number(account.get("cash"))
     headroom = max(0, min(total - (used or 0), (cash / equity * 100) if equity and cash is not None else 0))
+    pressure = number(pulse.get("pressure")) if usable and day(pulse.get("pressure_as_of")) == day(stamp) else None
+    restriction = None
+    if pressure is not None and pressure >= 65:
+        restriction = f"大盘体检综合压力 {pressure:g}，暂停新增仓位"
+    elif pulse.get("scan_regime") == "risk_off" or level == "risk_off":
+        restriction = "指数风格处于风险收缩期，暂停新增仓位"
     return {
         "level": level, "label": LEVEL_LABELS[level], "as_of": stamp,
         "partial": partial, "indices": cards, "style": pulse.get("style") or {},
         "advice": position_advice(level), "total_cap_pct": total,
         "single_cap_pct": single, "sector_cap_pct": sector,
         "risk_budget_pct": RISK_BUDGET_PCT, "used_position_pct": round(used, 2) if used is not None else None,
-        "new_budget_pct": round(headroom, 2),
+        "new_budget_pct": 0 if restriction else round(headroom, 2),
+        "pressure": pressure, "restriction": restriction,
         "reduce_pct": round(max(0, (used or 0) - total), 2) if level != "unknown" else 0,
         "account_available": bool(equity and equity > 0 and cash is not None),
-        "entry_allowed": usable and single > 0 and bool(equity and equity > 0 and cash is not None),
+        "entry_allowed": not restriction and usable and single > 0 and bool(equity and equity > 0 and cash is not None),
         "rules_note": "仓位与 ATR 阈值为研究默认值，未代表历史胜率；额度基于模拟账户。",
     }
 
@@ -229,7 +236,10 @@ def evaluate_plan(plan, candidate, market, sector, quote=None, position=None, *,
     if not plan.get("available") or not candidate.get("available"):
         blockers.append(candidate.get("reason") or plan.get("reason") or "个股数据不足")
     if not market.get("entry_allowed"):
-        blockers.append("大盘或模拟账户门控未通过，暂停新增仓位")
+        blockers.append(market.get("restriction") or "大盘或模拟账户门控未通过，暂停新增仓位")
+    for flag in (candidate.get("signals") or {}).get("exclusions") or []:
+        if str(flag).startswith("🚨"):
+            blockers.append("挖掘风险待复核 " + str(flag))
     if not sector.get("entry_allowed"):
         blockers.append(sector["label"])
     if candidate.get("trend") != "up":

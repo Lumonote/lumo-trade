@@ -11,7 +11,7 @@ from analysis.opportunity_scorer import OpportunityScorer
 from analysis.scoring_replay import record_component
 from analysis.scoring_replay import replay_snapshot
 from analysis.scoring_rules import RULESET_VERSION
-from analysis.scoring_runtime import candidate_hash, scoring_code_hash, validate_candidate
+from analysis.scoring_runtime import VALIDATION_METHOD, candidate_hash, scoring_code_hash, validate_candidate
 from analysis.scoring_validation import validate_scoring_candidate
 from data_store.scoring_snapshot_repo import snapshot_hash
 from scripts.auto_backtest import activate_scoring_candidate
@@ -161,19 +161,21 @@ def test_validate_activate_reload_changes_actual_score(score_runtime, tmp_path):
 
 @pytest.mark.parametrize('mutation', ['hash', 'negative_weight', 'nan_weight', 'overlap', 'unvalidated',
                                     'execution', 'ci', 'ruleset', 'missing_mode', 'code_changed',
-                                    'invalid_sample_count', 'future_validation'])
+                                    'invalid_sample_count', 'future_validation', 'flat_wins', 'loss', 'tail', 'old_schema'])
 def test_activation_rejects_invalid_or_unproven_candidate(score_runtime, tmp_path, mutation):
     cfg, _, _ = score_runtime
     original = {'rating_thresholds': {'S': 91}}
     _write(cfg, original)
     candidate = _candidate()
     evidence = {
-        'method': 'point_in_time_full_scorer_holdout_v1', 'candidate_hash': candidate['candidate_hash'],
+        'method': VALIDATION_METHOD, 'candidate_hash': candidate['candidate_hash'],
         'ruleset_version': RULESET_VERSION, 'passed': True, 'sample_count': 30, 'decision_days': 10,
         'snapshot_coverage': 1., 'verified_outcome_coverage': 1., 'verified_execution_coverage': 1.,
         'validation_start': '2025-02-01', 'validation_end': '2025-03-01',
         'validation_labels_end': '2025-03-08', 'validated_at': '2025-03-09',
         'mean_daily_net_return_delta': 1., 'delta_ci95_lower': .5, 'dataset_hash': 'synthetic',
+        'baseline_win_rate': .4, 'candidate_win_rate': .6, 'candidate_mean_net_return': .5,
+        'baseline_tail_mean': -4., 'candidate_tail_mean': -3.,
     }
     if mutation == 'hash':
         candidate['version'] = 'edited-after-validation'
@@ -203,6 +205,14 @@ def test_activation_rejects_invalid_or_unproven_candidate(score_runtime, tmp_pat
         evidence['sample_count'] = float('nan')
     elif mutation == 'future_validation':
         evidence['validated_at'] = '2099-01-01'
+    elif mutation == 'flat_wins':
+        evidence['candidate_win_rate'] = .4
+    elif mutation == 'loss':
+        evidence['candidate_mean_net_return'] = -.5
+    elif mutation == 'tail':
+        evidence['candidate_tail_mean'] = -5.
+    elif mutation == 'old_schema':
+        evidence['method'] = 'point_in_time_full_scorer_holdout_v1'
     candidate_path = _write(tmp_path / 'candidate.json', candidate)
     evidence_path = _write(tmp_path / 'validation.json', evidence)
     with pytest.raises(ValueError):
