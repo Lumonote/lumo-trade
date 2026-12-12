@@ -1,7 +1,5 @@
-<button id="lumoAgentToggle" class="lumo-agent-toggle" type="button" aria-expanded="false" aria-controls="lumoAgentPanel" aria-label="打开智能体桌宠" title="悬停或拖动到菜单可查看该菜单的数据问答提示">
+<button id="lumoAgentToggle" class="lumo-agent-toggle" type="button" aria-expanded="false" aria-controls="lumoAgentPanel" aria-label="打开智能体桌宠" title="打开桌宠，在面板中选择查询范围">
   <span class="lumo-agent-pet-orbit" aria-hidden="true"><span class="lumo-agent-pet-core">✦</span></span>
-  <span class="lumo-agent-pet-label">Lumo</span>
-  <span id="lumoAgentPetHint" class="lumo-agent-pet-hint" role="status" aria-live="polite" hidden>全部数据</span>
 </button>
 <aside id="lumoAgentPanel" class="lumo-agent-panel" role="dialog" aria-modal="false" aria-labelledby="lumoAgentTitle" hidden>
   <header class="lumo-agent-header">
@@ -15,12 +13,14 @@
       <button id="lumoAgentClose" type="button" aria-label="关闭智能问答">×</button>
     </div>
   </header>
-  <div class="lumo-agent-context" role="status" aria-live="polite">
-    <span class="lumo-agent-context-dot" aria-hidden="true"></span>
-    <span id="lumoAgentContext">全局模式 · 全部已接入数据集</span>
-  </div>
+  <label class="lumo-agent-scope">
+    <span>查询范围</span>
+    <select id="lumoAgentScope" aria-label="选择查询范围">
+      <option value="all">全部已接入数据集</option>
+    </select>
+  </label>
   <div id="lumoAgentMessages" class="lumo-agent-messages" aria-live="polite" aria-relevant="additions text">
-    <div class="lumo-agent-welcome">桌宠停在可查询的菜单上时优先查询该菜单；拖到其他位置即可查询全部已接入数据集。</div>
+    <div class="lumo-agent-welcome">先选择查询范围，再输入问题。</div>
   </div>
   <form id="lumoAgentForm" class="lumo-agent-form">
     <label class="lumo-agent-input-label" for="lumoAgentQuestion">输入问题</label>

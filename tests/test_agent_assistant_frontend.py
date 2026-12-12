@@ -19,15 +19,23 @@ def browser():
         instance.close()
 
 
-def assistant_page(browser, page_body=""):
+def assistant_page(
+    browser,
+    page_body="",
+    page_name="market_health",
+    menu_html=(
+        "<a data-agent-menu='market_health' data-agent-title='大盘体检' "
+        "style='position:absolute;left:20px;top:20px;width:220px;height:52px'>大盘体检</a>"
+        "<a data-agent-menu='growth_research' data-agent-title='成长研究'>成长研究</a>"
+    ),
+):
     page = browser.new_page(viewport={"width": 1100, "height": 800})
     panel = (ROOT / "webui/templates/agent_assistant_panel.html").read_text(encoding="utf-8")
     styles = (ROOT / "webui/static/lumo_agent_assistant.css").read_text(encoding="utf-8")
     script = (ROOT / "webui/static/lumo_agent_assistant.js").read_text(encoding="utf-8")
     page.set_content(
-        "<!doctype html><html><body data-page='features'>"
-        "<nav><a data-agent-menu='market_health' data-agent-title='大盘体检' "
-        "style='position:absolute;left:20px;top:20px;width:220px;height:52px'>大盘体检</a></nav>"
+        f"<!doctype html><html><body data-page='{page_name}'>"
+        f"<nav>{menu_html}</nav>"
         f"{page_body}{panel}</body></html>"
     )
     page.add_style_tag(content=styles)
@@ -35,7 +43,7 @@ def assistant_page(browser, page_body=""):
     return page
 
 
-def test_menu_hover_and_pet_position_show_context_and_suggested_question(browser):
+def test_scope_selector_keeps_menu_context_independent_of_pointer_and_pet_position(browser):
     page = assistant_page(browser)
     menu = page.locator("[data-agent-menu='market_health']")
     bounds = menu.bounding_box()
@@ -44,11 +52,18 @@ def test_menu_hover_and_pet_position_show_context_and_suggested_question(browser
     menu_y = bounds["y"] + bounds["height"] / 2
 
     page.mouse.move(menu_x, menu_y)
-    assert page.locator("#lumoAgentContext").inner_text() == "当前优先 · 大盘体检"
-    assert page.locator("#lumoAgentPetHint").inner_text() == "大盘体检"
+    scope = page.locator("#lumoAgentScope")
+    assert scope.input_value() == "all"
+    assert scope.locator("option").all_text_contents() == ["全部已接入数据集", "大盘体检", "成长研究"]
+    assert page.locator(".lumo-agent-pet-label, .lumo-agent-pet-hint").count() == 0
+
+    page.locator("#lumoAgentToggle").click()
+    scope.select_option("page:market_health")
+    assert scope.input_value() == "page:market_health"
+    assert "大盘体检" in page.locator("#lumoAgentQuestion").get_attribute("placeholder")
 
     page.mouse.move(700, 500)
-    assert page.locator("#lumoAgentContext").inner_text() == "全局模式 · 全部已接入数据集"
+    assert scope.input_value() == "page:market_health"
 
     toggle = page.locator("#lumoAgentToggle")
     pet = toggle.bounding_box()
@@ -58,16 +73,67 @@ def test_menu_hover_and_pet_position_show_context_and_suggested_question(browser
     page.mouse.move(menu_x, menu_y, steps=12)
     page.mouse.up()
 
-    assert page.locator("#lumoAgentContext").inner_text() == "当前优先 · 大盘体检"
+    assert scope.input_value() == "page:market_health"
     assert page.locator("#lumoAgentToggle .lumo-agent-pet-orbit").evaluate(
         "element => getComputedStyle(element).animationName"
     ) != "none"
 
-    toggle.click()
     suggestion = page.locator("#lumoAgentSuggestion")
     assert suggestion.is_visible()
     suggestion.click()
     assert "大盘体检" in page.locator("#lumoAgentQuestion").input_value()
+    page.close()
+
+
+def test_scope_selector_includes_short_term_panels_and_stays_selected_on_overlay_changes(browser):
+    page = assistant_page(
+        browser,
+        page_name="short_term",
+        menu_html="",
+        page_body=(
+            "<section class='st-sector-panel' style='height:40px'></section>"
+            "<section class='st-stock-panel' style='height:40px'></section>"
+            "<section class='st-news-panel' style='height:40px'></section>"
+            "<dialog id='stDrawer'></dialog>"
+        ),
+    )
+    page.locator("#lumoAgentToggle").click()
+    scope = page.locator("#lumoAgentScope")
+    options = scope.locator("option")
+    values = options.evaluate_all("items => items.map(item => item.value)")
+    labels = options.all_text_contents()
+    assert values == [
+        "all", "page:short_term", "area:short_term:sector_radar",
+        "area:short_term:stock_alerts", "area:short_term:news",
+    ]
+    assert labels == ["全部已接入数据集", "短线作战大屏", "板块异动雷达", "个股异动", "市场快讯流"]
+
+    scope.select_option("area:short_term:sector_radar")
+    assert "板块异动雷达" in page.locator("#lumoAgentQuestion").get_attribute("placeholder")
+    page.locator(".st-stock-panel").hover()
+    assert scope.input_value() == "area:short_term:sector_radar"
+
+    page.locator("#stDrawer").evaluate("element => { element.dataset.agentArea = 'sector_detail'; element.dataset.agentAreaTitle = '板块档案'; }")
+    page.wait_for_function("document.querySelector('#lumoAgentScope option[value=\"area:short_term:sector_detail\"]')")
+    assert scope.input_value() == "area:short_term:sector_radar"
+    page.close()
+
+
+def test_scope_selector_does_not_change_when_stock_modal_opens(browser):
+    page = assistant_page(
+        browser,
+        page_body=(
+            "<div id='stockContextModal' hidden>"
+            "<div class='modal-shell' data-agent-area='stock_context' "
+            "data-agent-area-title='个股工作台'></div></div>"
+        ),
+    )
+    page.locator("#lumoAgentToggle").click()
+    scope = page.locator("#lumoAgentScope")
+    scope.select_option("page:growth_research")
+    page.locator("#stockContextModal").evaluate("element => { element.hidden = false; }")
+    assert scope.input_value() == "page:growth_research"
+    assert scope.locator("option[value='area:market_health:stock_context']").count() == 1
     page.close()
 
 

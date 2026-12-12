@@ -25,11 +25,8 @@
 .lumo-agent-toggle.is-dragging { z-index: 1300; cursor: grabbing; transform: scale(1.08); }
 .lumo-agent-pet-orbit { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid rgba(191, 226, 255, .5); border-radius: 50%; background: rgba(157, 205, 255, .13); box-shadow: 0 0 16px rgba(109, 187, 255, .36); animation: lumo-agent-pet-float 2.8s ease-in-out infinite; }
 .lumo-agent-pet-core { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(145deg, #7ed5ff, #667dff 72%); box-shadow: inset 0 1px 4px rgba(255, 255, 255, .6); font-size: 16px; line-height: 1; animation: lumo-agent-pet-glow 2.2s ease-in-out infinite; }
-.lumo-agent-pet-hint { position: absolute; right: 72px; top: 17px; max-width: min(210px, calc(100vw - 112px)); overflow: hidden; border: 1px solid rgba(143, 197, 255, .45); border-radius: 999px; padding: 7px 11px; color: #f4f8ff; background: #172548; box-shadow: 0 5px 20px rgba(8, 22, 48, .42); font: 700 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
-.lumo-agent-pet-hint[hidden] { display: none; }
 @keyframes lumo-agent-pet-float { 0%, 100% { transform: translateY(0); box-shadow: 0 0 14px rgba(109, 187, 255, .3); } 50% { transform: translateY(-4px); box-shadow: 0 0 24px rgba(109, 187, 255, .7); } }
 @keyframes lumo-agent-pet-glow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.28); } }
-.lumo-agent-pet-label { position: absolute; right: -5px; bottom: -5px; border: 1px solid rgba(195, 217, 255, .38); border-radius: 999px; padding: 2px 6px; color: #e8f2ff; background: #1b2d53; font: 700 9px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: .04em; }
 .lumo-agent-panel[hidden] { display: none !important; }
 .lumo-agent-panel {
   position: fixed;
@@ -64,10 +61,9 @@
 .lumo-agent-actions button { border: 0; color: #aabbd1; background: transparent; font: inherit; cursor: pointer; }
 .lumo-agent-actions button:hover { color: #fff; }
 .lumo-agent-actions #lumoAgentClose { font-size: 24px; line-height: 1; }
-.lumo-agent-context { display: flex; align-items: center; gap: 8px; min-height: 34px; margin: 10px 16px 0; border: 1px solid rgba(150, 175, 209, .16); border-radius: 8px; padding: 5px 10px; color: #aebed3; background: rgba(255, 255, 255, .025); font-size: 11px; }
-.lumo-agent-context-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #71839c; box-shadow: 0 0 0 3px rgba(113, 131, 156, .12); }
-.lumo-agent-context.is-page { border-color: rgba(106, 165, 242, .35); color: #d8eaff; background: rgba(56, 112, 190, .12); }
-.lumo-agent-context.is-page .lumo-agent-context-dot { background: #70b8ff; box-shadow: 0 0 0 3px rgba(112, 184, 255, .14); }
+.lumo-agent-scope { display: flex; flex-direction: column; gap: 5px; margin: 10px 16px 0; color: #9aacc4; font-size: 11px; }
+.lumo-agent-scope select { box-sizing: border-box; width: 100%; border: 1px solid rgba(150, 175, 209, .24); border-radius: 8px; padding: 8px 10px; color: #e8effa; background: #172235; font: inherit; }
+.lumo-agent-scope select:focus-visible { outline: 2px solid rgba(112, 184, 255, .72); outline-offset: 2px; }
 .lumo-agent-messages { display: flex; flex: 1; flex-direction: column; gap: 12px; overflow-y: auto; padding: 16px; }
 .lumo-agent-welcome { margin: auto 8px; color: #94a5bc; text-align: center; font-size: 13px; }
 .lumo-agent-suggestion { display: block; max-width: 100%; margin: 14px auto 0; border: 1px solid rgba(112, 184, 255, .32); border-radius: 10px; padding: 9px 11px; color: #d8eaff; background: rgba(56, 112, 190, .12); font: inherit; cursor: pointer; }
