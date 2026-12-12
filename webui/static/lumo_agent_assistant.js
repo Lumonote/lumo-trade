@@ -9,9 +9,7 @@
   var input = document.getElementById("lumoAgentQuestion");
   var submit = document.getElementById("lumoAgentSubmit");
   var messages = document.getElementById("lumoAgentMessages");
-  var contextLabel = document.getElementById("lumoAgentContext");
-  var contextBadge = contextLabel && contextLabel.parentElement;
-  var petHint = document.getElementById("lumoAgentPetHint");
+  var scopeSelect = document.getElementById("lumoAgentScope");
   if (!toggle || !panel || !form || !input || !messages) return;
 
   var currentPage = document.body.dataset.page || "features";
@@ -22,12 +20,6 @@
   var drag = null;
   var suppressClick = false;
   var menuLinks = Array.prototype.slice.call(document.querySelectorAll("[data-agent-menu]"));
-  menuLinks.forEach(function (menu) {
-    menu.addEventListener("pointerenter", function (event) {
-      if (event.pointerType !== "touch" && !drag) setContext(menu);
-    });
-    menu.addEventListener("pointerleave", updateContextFromPosition);
-  });
   var shortTermAreas = [
     [".st-sector-panel", "sector_radar", "板块异动雷达"],
     [".st-emotion", "emotion", "当日封板情绪"],
@@ -53,6 +45,55 @@
   var contextZones = Array.prototype.slice.call(document.querySelectorAll("[data-agent-area]"));
   var shortTermDrawer = document.getElementById("stDrawer");
   if (shortTermDrawer) contextZones.push(shortTermDrawer);
+
+  function populateScopeOptions() {
+    if (!scopeSelect) return;
+    var selectedValue = scopeSelect.value;
+    var pageOptions = new Map();
+    menuLinks.forEach(function (menu) {
+      var page = menu.dataset.agentMenu;
+      if (page && !pageOptions.has(page)) {
+        pageOptions.set(page, menu.dataset.agentTitle || menu.textContent.trim() || page);
+      }
+    });
+    if (!pageOptions.has(currentPage)) {
+      var currentPageTitle = currentPage === "short_term" ? "短线作战大屏" : currentPage;
+      pageOptions.set(currentPage, currentPageTitle);
+    }
+    scopeSelect.textContent = "";
+    var allOption = document.createElement("option");
+    allOption.value = "all";
+    allOption.textContent = "全部已接入数据集";
+    scopeSelect.appendChild(allOption);
+    pageOptions.forEach(function (title, page) {
+      var option = document.createElement("option");
+      option.value = "page:" + page;
+      option.textContent = title;
+      scopeSelect.appendChild(option);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-agent-area]"), function (zone) {
+      var page = zone.dataset.agentPage || currentPage;
+      if (page !== currentPage || !zone.dataset.agentArea) return;
+      var value = "area:" + page + ":" + zone.dataset.agentArea;
+      if (Array.prototype.some.call(scopeSelect.options, function (option) { return option.value === value; })) return;
+      var option = document.createElement("option");
+      option.value = value;
+      option.textContent = zone.dataset.agentAreaTitle || "当前模块";
+      scopeSelect.appendChild(option);
+    });
+    if (context.scope === "page" && context.area) {
+      var currentAreaValue = "area:" + context.page + ":" + context.area;
+      if (!Array.prototype.some.call(scopeSelect.options, function (option) { return option.value === currentAreaValue; })) {
+        var currentAreaOption = document.createElement("option");
+        currentAreaOption.value = currentAreaValue;
+        currentAreaOption.textContent = context.title;
+        scopeSelect.appendChild(currentAreaOption);
+      }
+    }
+    if (Array.prototype.some.call(scopeSelect.options, function (option) { return option.value === selectedValue; })) {
+      scopeSelect.value = selectedValue;
+    }
+  }
 
   function historyStorageKey(key) {
     return "lumo-agent-history:v2:" + key;
@@ -222,22 +263,17 @@
 
   function renderContext() {
     if (context.scope === "page") {
-      contextLabel.textContent = "当前优先 · " + context.title;
-      contextBadge.classList.add("is-page");
       toggle.setAttribute("aria-label", "打开智能体桌宠，当前优先菜单：" + context.title);
-      toggle.title = "当前优先：" + context.title + "；拖到其他位置切换全局模式";
+      toggle.title = "当前查询范围：" + context.title;
       input.placeholder = "例如：查询「" + context.title + "」的最新日期和来源";
     } else {
-      contextLabel.textContent = "全局模式 · 全部已接入数据集";
-      contextBadge.classList.remove("is-page");
       toggle.setAttribute("aria-label", "打开智能体桌宠，当前为全局模式");
-      toggle.title = "全局模式：查询全部已接入数据集；拖动到可查询的侧栏菜单可优先查询该菜单";
+      toggle.title = "全局模式：查询全部已接入数据集";
       input.placeholder = "例如：600519 最近的日线和资金流情况？";
     }
-    if (petHint) {
-      petHint.textContent = context.scope === "page" ? context.title : "全部数据";
-      petHint.hidden = false;
-    }
+    if (scopeSelect) scopeSelect.value = context.scope === "page"
+      ? (context.area ? "area:" + context.page + ":" + context.area : "page:" + context.page)
+      : "all";
     menuLinks.forEach(function (link) {
       link.classList.toggle("agent-context-active", context.scope === "page" && link.dataset.agentMenu === context.page);
     });
@@ -247,14 +283,15 @@
   }
 
   function setContext(target) {
-    var isZone = target && target.hasAttribute("data-agent-area");
+    var targetData = target && target.dataset || {};
+    var isZone = !!targetData.agentArea;
     var next = target ? {
       scope: "page",
-      page: isZone ? (target.dataset.agentPage || currentPage) : (target.dataset.agentMenu || "features"),
+      page: isZone ? (targetData.agentPage || currentPage) : (targetData.agentMenu || "features"),
       title: isZone
-        ? (target.dataset.agentAreaTitle || "当前模块")
-        : (target.dataset.agentTitle || target.getAttribute("title") || "当前菜单"),
-      area: isZone ? (target.dataset.agentArea || "") : ""
+        ? (targetData.agentAreaTitle || "当前模块")
+        : (targetData.agentTitle || (target.getAttribute && target.getAttribute("title")) || "当前菜单"),
+      area: isZone ? (targetData.agentArea || "") : ""
     } : { scope: "all", page: "features", title: "全部已接入数据集", area: "" };
     var modalContext = activeModalContext();
     if (isZone && modalContext && target === modalContext.element) {
@@ -282,32 +319,39 @@
     if (keyChanged) renderHistory();
   }
 
-  function contextUnderPet() {
-    var rect = toggle.getBoundingClientRect();
-    var x = rect.left + rect.width / 2;
-    var y = rect.top + rect.height / 2;
-    for (var zoneIndex = contextZones.length - 1; zoneIndex >= 0; zoneIndex -= 1) {
-      var zone = contextZones[zoneIndex];
-      if (zone === shortTermDrawer && (!zone.open || !zone.dataset.agentArea)) continue;
-      var zoneBounds = zone.getBoundingClientRect();
-      if (zoneBounds.width > 0 && zoneBounds.height > 0 && x >= zoneBounds.left && x <= zoneBounds.right && y >= zoneBounds.top && y <= zoneBounds.bottom) return zone;
+  function selectScope() {
+    if (!scopeSelect) return;
+    if (scopeSelect.value === "all") {
+      setContext(null);
+      return;
     }
-    for (var i = 0; i < menuLinks.length; i += 1) {
-      var menu = menuLinks[i];
-      var bounds = menu.getBoundingClientRect();
-      if (bounds.width > 0 && bounds.height > 0 && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) return menu;
+    if (scopeSelect.value.indexOf("area:") === 0) {
+      var areaSelection = scopeSelect.value.slice("area:".length);
+      var separator = areaSelection.indexOf(":");
+      var selectedPage = areaSelection.slice(0, separator);
+      var selectedArea = areaSelection.slice(separator + 1);
+      var areaTarget = Array.prototype.find.call(document.querySelectorAll("[data-agent-area]"), function (zone) {
+        return (zone.dataset.agentPage || currentPage) === selectedPage && zone.dataset.agentArea === selectedArea;
+      });
+      if (areaTarget) {
+        setContext(areaTarget);
+        return;
+      }
+      var areaOption = scopeSelect.options[scopeSelect.selectedIndex];
+      setContext({ dataset: { agentPage: selectedPage, agentArea: selectedArea, agentAreaTitle: areaOption ? areaOption.textContent : selectedArea } });
+      return;
     }
-    return null;
+    var page = scopeSelect.value.slice("page:".length);
+    var menu = menuLinks.find(function (item) { return item.dataset.agentMenu === page; });
+    if (menu) {
+      setContext(menu);
+      return;
+    }
+    var option = scopeSelect.options[scopeSelect.selectedIndex];
+    setContext({ dataset: { agentMenu: page, agentTitle: option ? option.textContent : page } });
   }
 
-  function updateContextFromPosition() { setContext(contextUnderPet()); }
-
-  function updateContextFromOverlay() {
-    var modal = activeModalContext();
-    if (modal) return setContext(modal.element);
-    if (shortTermDrawer && shortTermDrawer.open && shortTermDrawer.dataset.agentArea) return setContext(shortTermDrawer);
-    updateContextFromPosition();
-  }
+  function updateScopeOptions() { populateScopeOptions(); }
 
   function savePosition() {
     try {
@@ -334,7 +378,6 @@
       var saved = JSON.parse(localStorage.getItem(positionKey) || "null");
       if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) placePet(saved.left, saved.top, false);
     } catch (_error) {}
-    updateContextFromPosition();
   }
 
   function setOpen(open) {
@@ -386,7 +429,6 @@
     if (!drag.moved) return;
     event.preventDefault();
     placePet(drag.startLeft + deltaX, drag.startTop + deltaY, false);
-    updateContextFromPosition();
     if (!panel.hidden) positionPanel();
   });
 
@@ -397,7 +439,6 @@
       toggle.classList.remove("is-dragging");
       toggle.removeAttribute("aria-grabbed");
       savePosition();
-      updateContextFromPosition();
       if (!panel.hidden) positionPanel();
     }
     drag = null;
@@ -415,6 +456,7 @@
     }
     setOpen(panel.hidden);
   });
+  if (scopeSelect) scopeSelect.addEventListener("change", selectScope);
   if (closeButton) closeButton.addEventListener("click", function () { setOpen(false); toggle.focus(); });
   if (clearButton) clearButton.addEventListener("click", function () {
     history = [];
@@ -495,33 +537,31 @@
   window.addEventListener("resize", function () {
     var rect = toggle.getBoundingClientRect();
     placePet(rect.left, rect.top, true);
-    updateContextFromPosition();
     if (!panel.hidden) positionPanel();
   });
-  window.addEventListener("scroll", updateContextFromPosition, true);
 
   ["stockContextModal", "klineModal"].forEach(function (id) {
     var modal = document.getElementById(id);
-    if (modal) new MutationObserver(updateContextFromOverlay).observe(modal, {
+    if (modal) new MutationObserver(updateScopeOptions).observe(modal, {
       attributes: true,
       attributeFilter: ["hidden", "data-agent-code", "data-agent-stock"]
     });
   });
   if (shortTermDrawer) {
-    new MutationObserver(updateContextFromOverlay).observe(shortTermDrawer, {
+    new MutationObserver(updateScopeOptions).observe(shortTermDrawer, {
       attributes: true,
       attributeFilter: ["open", "data-agent-area", "data-agent-area-title", "data-agent-code", "data-agent-stock", "data-agent-board", "data-agent-board-name", "data-agent-date"]
     });
-    shortTermDrawer.addEventListener("close", updateContextFromOverlay);
   }
   var stockContextModal = document.getElementById("stockContextModal");
-  if (stockContextModal) new MutationObserver(updateContextFromOverlay).observe(stockContextModal, {
+  if (stockContextModal) new MutationObserver(updateScopeOptions).observe(stockContextModal, {
     subtree: true,
     attributes: true,
     attributeFilter: ["aria-pressed", "aria-selected"]
   });
 
   history = readHistory(contextKey);
+  populateScopeOptions();
   renderContext();
   renderHistory();
   restorePetPosition();
