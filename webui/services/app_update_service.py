@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -169,6 +170,42 @@ def _open_github_url(request: urllib.request.Request, timeout: int):
     return urllib.request.urlopen(request, timeout=timeout, context=_github_ssl_context())
 
 
+def _github_rate_limit_error(error: urllib.error.HTTPError) -> UpdateCheckError | None:
+    if error.code not in {403, 429}:
+        return None
+
+    headers = error.headers or {}
+    try:
+        body = error.read(4096).decode("utf-8", errors="replace").lower()
+    except OSError:
+        body = ""
+    finally:
+        error.close()
+
+    remaining = headers.get("X-RateLimit-Remaining")
+    is_rate_limited = (
+        error.code == 429
+        or remaining == "0"
+        or "rate limit" in body
+        or "rate limit" in str(error.reason).lower()
+    )
+    if not is_rate_limited:
+        return None
+
+    reset_at = headers.get("X-RateLimit-Reset")
+    reset_hint = ""
+    if reset_at:
+        try:
+            reset_time = datetime.fromtimestamp(int(reset_at), tz=timezone.utc)
+            if reset_time > datetime.now(timezone.utc):
+                reset_hint = f"额度预计于 {reset_time:%Y-%m-%d %H:%M UTC} 重置。"
+        except (OverflowError, OSError, TypeError, ValueError):
+            pass
+
+    message = f"GitHub API 请求频率已达上限（HTTP {error.code}）。{reset_hint}"
+    return UpdateCheckError(message)
+
+
 def _fetch_latest_release(opener: Callable[..., Any] | None = None) -> dict[str, Any]:
     request = urllib.request.Request(
         LATEST_RELEASE_API,
@@ -182,6 +219,11 @@ def _fetch_latest_release(opener: Callable[..., Any] | None = None) -> dict[str,
     try:
         with open_url(request, timeout=8) as response:
             payload = response.read(1_500_001)
+    except urllib.error.HTTPError as exc:
+        rate_limit_error = _github_rate_limit_error(exc)
+        if rate_limit_error is not None:
+            raise rate_limit_error from exc
+        raise UpdateCheckError(f"暂时无法连接 GitHub：{exc}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise UpdateCheckError(f"暂时无法连接 GitHub：{exc}") from exc
     if len(payload) > 1_500_000:
