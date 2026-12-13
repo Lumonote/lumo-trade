@@ -3,8 +3,11 @@ from __future__ import annotations
 import io
 import json
 import ssl
+import urllib.error
 
 from webui.services.app_update_service import (
+    UpdateCheckError,
+    _fetch_latest_release,
     _github_ssl_context,
     check_app_update,
     parse_release_version,
@@ -16,6 +19,44 @@ def test_github_ssl_context_keeps_certificate_verification_enabled():
 
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
+
+
+def test_fetch_latest_release_reports_github_rate_limit_reset():
+    def opener(_request, timeout):
+        assert timeout == 8
+        raise urllib.error.HTTPError(
+            "https://api.github.com/releases/latest",
+            403,
+            "rate limit exceeded",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "0"},
+            io.BytesIO(b"{\"message\": \"API rate limit exceeded\"}"),
+        )
+
+    try:
+        _fetch_latest_release(opener)
+    except UpdateCheckError as error:
+        assert "GitHub API 请求频率已达上限（HTTP 403）" in str(error)
+        assert "额度预计于" not in str(error)
+    else:
+        raise AssertionError("expected a rate-limit error")
+
+
+def test_fetch_latest_release_keeps_generic_403_as_connection_error():
+    def opener(_request, timeout):
+        raise urllib.error.HTTPError(
+            "https://api.github.com/releases/latest",
+            403,
+            "forbidden",
+            {},
+            io.BytesIO(b"{\"message\": \"forbidden\"}"),
+        )
+
+    try:
+        _fetch_latest_release(opener)
+    except UpdateCheckError as error:
+        assert str(error) == "暂时无法连接 GitHub：HTTP Error 403: forbidden"
+    else:
+        raise AssertionError("expected a GitHub request error")
 
 
 def _opener_for(release):
