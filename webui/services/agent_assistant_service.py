@@ -120,7 +120,7 @@ _PAGE_LIMITATIONS = {
     "futures": "当前查询技能尚未开放股指期货合约、基差和席位明细的问答接口。可查询已接入的指数与市场历史快照。",
     "short_term": "短线大屏的板块异动、盘口大单、涨跌停、人气和新闻流尚未接入问答技能；当前范围只能查询已开放的本地指数、资金及数据来源快照。",
     "screener": "条件选股的筛选结果和命中规则没有作为问答工具开放；可按股票代码查询已接入的日K、估值和资金事实。",
-    "paper_trading": "当前查询技能尚未开放模拟盘账户、委托与成交台账查询。可查询关联股票的已接入行情和资金历史快照。",
+    "paper_trading": "模拟盘台账由本地只读问答处理。模型仅可查询关联股票行情和资金历史快照。",
     "reports": "报告文件正文尚未纳入查询技能；当前可以查个股、市场快照及数据来源状态。",
     "settings": "配置页的密钥和配置内容不会交给智能体；当前仅开放数据新鲜度和来源状态查询。",
 }
@@ -177,7 +177,7 @@ _AREA_SKILLS = {
 _AREA_STOCK_SKILLS = {"stock_detail", "order_detail", "stock_context", "stock_kline"}
 _AREA_LIMITATIONS = {
     "short_term": "短线大屏各面板自己的盘口异动、涨跌停、人气、板块关系、矩阵和新闻数据尚未接入问答。",
-    "desktop_stock": "个股工作台或K线弹窗只开放选中股票的本地研究数据；弹窗中的展示内容不会直接发送给模型。",
+    "desktop_stock": "只查询选中股票的本地研究数据。可结合当前页签可见指标解读，不得推测其他页签的数据。",
 }
 
 _ARG_KEYS = {
@@ -648,6 +648,57 @@ def _call_llm(prompt: str, model_key: str) -> tuple[bool, str]:
     return bool(success), str(text or "")
 
 
+def _paper_answer(question: str) -> str | None:
+    """模拟账户信息留在本机。不使用模型来选择或执行交易操作。"""
+    from webui.core import AUTO_FOLLOW_SERVICE as follow, PAPER_TRADING_SERVICE as paper
+
+    if re.search(r"^(请|帮我|替我|立即|马上|现在|给我|直接)*(下单|买入|卖出|撤单|重置|清仓|开启|关闭)", question):
+        return "桌宠只能查询模拟盘，操作请在模拟盘或跟单设置中手动确认。"
+    code = re.search(r"(?<!\d)\d{6}(?!\d)", question)
+    if re.search(r"跟单|自动买|[没未].{0,4}(买|成交)|拒单", question):
+        data = follow.status()
+        cfg, report, counts = data["config"], data["last_report"], data["counts"]
+        price = "收盘" if cfg["price_type"] == "close" else "开盘"
+        lines = [f"自动跟单已开启，最低 {cfg['min_score']:g} 分，按次交易日{price}价买入。"
+                 if cfg["enabled"] else "自动跟单已关闭，已有委托继续撮合。"]
+        if report:
+            lines.append(f"{report['date']} 榜单共 {report['total']} 只，达标 {report['qualified']} 只，"
+                         f"新增 {report['placed']} 笔，重复跳过 {report['skipped']} 笔。")
+        elif cfg["enabled"]:
+            lines.append("尚未发现可处理的今日机会榜，请检查机会挖掘任务。")
+        lines.append(f"待买入 {counts.get('pending', 0)} 笔，已买入持有 {counts.get('holding', 0)} 笔，"
+                     f"拒单 {counts.get('rejected', 0)} 笔，撤单 {counts.get('cancelled', 0)} 笔。")
+        rows = [e for e in data["entries"] if e["code"] == code[1]] if code else data["entries"]
+        if code and not rows:
+            lines.append(f"最近的跟单记录中没有 {code[1]}。")
+        reasons = [f"{e['code']} {e['note']}" for e in rows if e.get("note")]
+        return "\n".join(lines + reasons[:4])
+    if re.search(r"资产|账户|收益|可用资金|余额|盈亏", question):
+        account = paper.account_summary()
+        return (f"模拟盘总资产 {account['total_equity']:,.2f} 元，可用资金 {account['cash']:,.2f} 元，"
+                f"持仓 {account['position_count']} 只。浮动盈亏 {account['float_pnl']:+,.2f} 元，"
+                f"已实现盈亏 {account['realized_pnl']:+,.2f} 元。")
+    if "委托" in question or "挂单" in question:
+        title, records = "待撮合委托", paper.orders(status="pending")
+        def detail(row):
+            size = f"{row['qty']} 股" if row["qty"] else f"预算 {row['amount_budget']:,.2f} 元"
+            return f"{row['created_date']} {'买入' if row['side'] == 'buy' else '卖出'} {size}"
+    elif "成交" in question or "流水" in question:
+        title, records = "最近成交", paper.trades(limit=200)
+        def detail(row):
+            return f"{row['trade_date']} {'买入' if row['side'] == 'buy' else '卖出'} {row['qty']} 股，成交价 {row['price']:.2f}"
+    elif "持仓" in question or "持有" in question:
+        title, records = "持仓", paper.positions()
+        def detail(row):
+            return f"{row['qty']} 股，成本 {row['avg_cost']:.2f} 元，浮动盈亏 {row['float_pnl']:+,.2f} 元"
+    else:
+        return None
+    if code:
+        records = [r for r in records if r["ts_code"] == code[1]]
+    lines = [f"{row['ts_code']} {row['name'] or ''} {detail(row)}" for row in records[:8]]
+    return "\n".join([f"模拟盘{title}共 {len(records)} 条。" + ("显示前 8 条。" if len(records) > 8 else "")] + lines)
+
+
 def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
     if not isinstance(payload, dict):
         return {"success": False, "error": "请求格式无效"}, 400
@@ -658,6 +709,20 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
     if len(question) > 1200:
         return {"success": False, "error": "问题不能超过 1200 字"}, 400
 
+    scope = "all" if payload.get("scope") == "all" else "page"
+    context = _safe_page_context(
+        str(payload.get("page") or "features"), payload.get("filters"), payload.get("area")
+    )
+    paper_page = scope == "page" and context["page"] == "paper_trading" and not context.get("area")
+    if paper_page:
+        answer = _paper_answer(question)
+        if answer:
+            return {
+                "success": True, "answer": answer, "scope": scope, "page": context,
+                "evidence": [{"label": "本地模拟盘台账", "status": "ok",
+                              "as_of": {"date": datetime.now(_TZ).date().isoformat()}}],
+            }, 200
+
     try:
         models = _enabled_models()
     except Exception:
@@ -666,11 +731,8 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
         return {"success": False, "error": "请先在后台配置中启用一个带 API Key 的 LLM 模型"}, 503
     model_key = models[0]
 
-    scope = "all" if payload.get("scope") == "all" else "page"
-    display = _safe_display_context(payload.get("display")) if scope == "page" else ""
-    context = _safe_page_context(
-        str(payload.get("page") or "features"), payload.get("filters"), payload.get("area")
-    )
+    private_page = context["page"] in {"settings", "stock_journal", "reports", "paper_trading"} and not context.get("area")
+    display = _safe_display_context(payload.get("display")) if scope == "page" and not private_page else ""
     skills = ALL_SKILLS if scope == "all" else PAGE_SKILLS.get(context["page"], ())
     area_id = (context.get("area") or {}).get("id")
     if scope == "page" and area_id in _AREA_SKILLS:
@@ -690,7 +752,7 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
             "page": context,
         }, 422
 
-    history = _clean_history(payload.get("history"))
+    history = [] if paper_page else _clean_history(payload.get("history"))
     functions = _available_functions(skills)
     page_notes = []
     if context.get("area"):
@@ -727,7 +789,8 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
     calls = plan.get("calls")
     if not isinstance(calls, list):
         return {"success": False, "error": "查询计划缺少 calls 数组"}, 502
-    if not calls:
+    page_summary = bool(display and re.search(r"当前页面|当前页签|本页|这个页面|这页|当前面板", question))
+    if not calls and not page_summary:
         return {
             "success": True,
             "answer": clarification or "当前数据集没有可直接回答该问题的查询项。你可以补充股票代码或切换到全部数据集。",
@@ -755,7 +818,14 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
                 "page": context,
             }, 422
         try:
-            arguments = _normalize_arguments(skill, function, call.get("arguments"), db)
+            raw = call.get("arguments")
+            if scope == "page" and area_id in _AREA_STOCK_SKILLS and skill == "stock-research-query":
+                selected = context["filters"].get("code")
+                if selected and isinstance(raw or {}, dict):
+                    if raw and raw.get("code") and normalize_code(raw["code"]) != selected:
+                        return {"success": False, "error": "查询代码与当前股票不一致，请切换个股后重试。"}, 422
+                    raw = {**(raw or {}), "code": selected}
+            arguments = _normalize_arguments(skill, function, raw, db)
         except ValueError as exc:
             return {"success": False, "error": f"查询参数无效：{exc}"}, 422
         try:
@@ -764,7 +834,7 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
             return {"success": False, "error": "本地只读查询执行失败，请检查数据库状态后重试。"}, 500
         results.append(result)
 
-    if not results:
+    if not results and not page_summary:
         return {"success": False, "error": "没有可执行的查询"}, 422
 
     try:
@@ -785,7 +855,7 @@ def query_assistant(payload: Any) -> tuple[dict[str, Any], int]:
     return {
         "success": True,
         "answer": answer,
-        "evidence": _extract_evidence(results),
+        "evidence": _extract_evidence(results) or [{"label": "当前页面可见指标", "status": "ok"}],
         "scope": scope,
         "page": context,
         "model": model_key,

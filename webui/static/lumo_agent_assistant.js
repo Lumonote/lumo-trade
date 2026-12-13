@@ -13,6 +13,9 @@
   if (!toggle || !panel || !form || !input || !messages) return;
 
   var currentPage = document.body.dataset.page || "features";
+  var modelEnabled = !document.currentScript || document.currentScript.dataset.modelEnabled !== "0";
+  var following = true;
+  var shortcuts = document.getElementById("lumoAgentShortcuts");
   var context = { scope: "all", page: "features", title: "全部已接入数据集", area: "" };
   var contextKey = "all";
   var history = [];
@@ -61,6 +64,10 @@
       pageOptions.set(currentPage, currentPageTitle);
     }
     scopeSelect.textContent = "";
+    var autoOption = document.createElement("option");
+    autoOption.value = "auto";
+    autoOption.textContent = "跟随页面 · " + context.title;
+    scopeSelect.appendChild(autoOption);
     var allOption = document.createElement("option");
     allOption.value = "all";
     allOption.textContent = "全部已接入数据集";
@@ -123,7 +130,26 @@
   }
 
   function collectPageDisplay() {
-    var source = document.querySelector(".content") || document.querySelector("main") || document.body;
+    if (context.page !== currentPage) return "";
+    var source = document.querySelector(".content") || document.querySelector("main");
+    var modal = activeModalContext();
+    if (context.area === "stock_context" || context.area === "stock_kline") {
+      if (!modal || modal.area !== context.area || modal.code !== context.entity) return "";
+      source = modal.element;
+      if (modal.area === "stock_context") {
+        source = Array.from(source.querySelectorAll("[data-suite-pane]")).find(function (pane) {
+          return pane.dataset.suitePane === modal.section && !pane.classList.contains("hidden");
+        });
+      }
+    } else if (["settings", "stock_journal", "paper_trading", "reports", "about"].includes(currentPage)) {
+      return "";
+    } else if (context.area) {
+      source = contextZones.find(function (zone) {
+        return zone.dataset.agentArea === context.area && zone.getClientRects().length;
+      });
+      if (shortTermDrawer && shortTermDrawer.open && shortTermDrawer.dataset.agentArea === context.area) source = shortTermDrawer;
+    }
+    if (!source || !source.getClientRects().length) return "";
     var copy = source.cloneNode(true);
     var originalElements = [source].concat(Array.prototype.slice.call(source.querySelectorAll("*")));
     var copiedElements = [copy].concat(Array.prototype.slice.call(copy.querySelectorAll("*")));
@@ -135,9 +161,11 @@
       }
     });
     copy.querySelectorAll(
-      ".topbar, nav, button, input, select, textarea, script, style, " +
+      ".topbar, nav, button, input, select, textarea, script, style, form, [contenteditable], .modal-backdrop, " +
       ".lumo-agent-panel, [hidden], [aria-hidden='true']"
     ).forEach(function (element) { element.remove(); });
+    copy.querySelectorAll("p, div, li, tr, h2, h3, h4").forEach(function (node) { node.append("\n"); });
+    copy.querySelectorAll("td, th, span").forEach(function (node) { node.append(" "); });
     return String(copy.innerText || copy.textContent || "")
       .replace(/[\t\u00a0 ]+/g, " ")
       .replace(/\n{3,}/g, "\n\n")
@@ -239,14 +267,17 @@
   function showWelcome() {
     var welcome = document.createElement("div");
     welcome.className = "lumo-agent-welcome";
-    welcome.appendChild(document.createTextNode(
-      context.scope === "page"
-        ? "当前优先查询「" + context.title + "」允许的数据，面板专属数据尚未接入时会说明范围。"
-        : "查询全部已接入数据集。"
-    ));
-    var question = context.scope === "page"
-      ? "查询「" + context.title + "」相关已接入数据的最新日期和来源。"
-      : "最近各数据集的数据更新到哪天，来源是什么？";
+    var local = context.page === "paper_trading" && !context.area;
+    welcome.appendChild(document.createTextNode(local
+      ? "可直接读取本地模拟盘，查询跟单、持仓、委托和成交。"
+      : modelEnabled ? "当前查询「" + context.title + "」，可以直接提问或打开相关功能。"
+        : "本地模式可打开页面、切换分析页签和查看模拟盘。更多问答可在后台配置中启用模型。"));
+    var question = local ? "为什么自动跟单还没买入？"
+      : !modelEnabled ? "打开模拟盘"
+      : context.scope === "all" ? "最近各数据集的数据更新到哪天，来源是什么？"
+      : ["settings", "reports", "stock_journal"].includes(context.page) && !context.area
+        ? "查询「" + context.title + "」相关数据的最新日期和来源。"
+        : "结合当前页面，解读「" + context.title + "」的关键数据和风险。";
     var suggestion = document.createElement("button");
     suggestion.id = "lumoAgentSuggestion";
     suggestion.type = "button";
@@ -276,20 +307,17 @@
     var text = modalTitle ? modalTitle.textContent || "" : "";
     var codeMatch = text.match(/(?:^|\D)(\d{6})(?!\d)/);
     var code = activeModal.dataset.agentCode || (codeMatch ? codeMatch[1] : "");
-    var activeGroup = stockModal && !stockModal.hidden
-      ? stockModal.querySelector("[data-suite-group][aria-pressed='true']")
-      : null;
     var activeTab = stockModal && !stockModal.hidden
       ? stockModal.querySelector("[data-suite-tab][aria-selected='true']")
       : null;
     var area = areaElement.dataset.agentArea || (activeModal === stockModal ? "stock_context" : "stock_kline");
     var baseTitle = areaElement.dataset.agentAreaTitle || "个股上下文";
-    var moduleTitle = [code, activeGroup && activeGroup.textContent.trim(), activeTab && activeTab.textContent.trim()]
+    var moduleTitle = [code, activeTab && activeTab.textContent.trim()]
       .filter(Boolean).join(" · ");
     return {
       code: code,
       stock: activeModal.dataset.agentStock || code,
-      section: activeTab ? activeTab.dataset.suiteTab || "" : (activeGroup ? activeGroup.dataset.suiteGroup || "" : ""),
+      section: activeTab ? activeTab.dataset.suiteTab || "" : "",
       area: area,
       areaTitle: moduleTitle ? baseTitle + " · " + moduleTitle : baseTitle,
       element: areaElement
@@ -305,12 +333,20 @@
       var value = params.get(key);
       if (value) filters[key] = value;
       var field = document.querySelector('[name="' + key + '"]');
-      if (!filters[key] && field && field.value) filters[key] = field.value;
+      if (field && field.getClientRects().length && field.value) filters[key] = field.value;
+    });
+    var section = document.querySelector("[data-cap-tab]:not(.secondary), [data-fut-var]:not(.secondary), [data-pattern-tab].active");
+    if (section) filters.section = section.dataset.capTab || section.dataset.futVar || section.dataset.patternTab;
+    [["capitalDate", "date"], ["capitalStartDate", "start"], ["capitalEndDate", "end"],
+      ["quantDateInput", "date"], ["futuresDate", "date"]].forEach(function (pair) {
+      var field = document.getElementById(pair[0]);
+      if (field && field.value && field.getClientRects().length) filters[pair[1]] = field.value;
     });
     var shortTermDate = document.getElementById("stDate");
     if (!filters.date && shortTermDate && shortTermDate.value) filters.date = shortTermDate.value;
     var modal = activeModalContext();
     if (modal && context.area === modal.area) {
+      filters = {};
       if (modal.code) filters.code = modal.code;
       if (modal.stock) filters.stock = modal.stock;
       if (modal.section) filters.section = modal.section;
@@ -335,14 +371,18 @@
       toggle.title = "全局模式：查询全部已接入数据集";
       input.placeholder = "例如：600519 最近的日线和资金流情况？";
     }
-    if (scopeSelect) scopeSelect.value = context.scope === "page"
+    if (scopeSelect) scopeSelect.value = following ? "auto" : context.scope === "page"
       ? (context.area ? "area:" + context.page + ":" + context.area : "page:" + context.page)
       : "all";
+    if (scopeSelect) scopeSelect.options[0].textContent = following ? "跟随页面 · " + context.title : "跟随页面";
+    if (context.page === "paper_trading" && !context.area) input.placeholder = "例如：为什么自动跟单还没买入？";
+    else if (!modelEnabled) input.placeholder = "例如：打开模拟盘，或打开 600519 个股分析";
+    renderShortcuts();
     menuLinks.forEach(function (link) {
-      link.classList.toggle("agent-context-active", context.scope === "page" && link.dataset.agentMenu === context.page);
+      link.classList.toggle("agent-context-active", !following && context.scope === "page" && link.dataset.agentMenu === context.page);
     });
     contextZones.forEach(function (zone) {
-      zone.classList.toggle("agent-context-active", context.scope === "page" && !!context.area && zone.dataset.agentArea === context.area);
+      zone.classList.toggle("agent-context-active", !following && context.scope === "page" && !!context.area && zone.dataset.agentArea === context.area);
     });
   }
 
@@ -362,7 +402,7 @@
       next.area = modalContext.area;
       next.title = modalContext.areaTitle;
     }
-    if (next.scope === "page" && ["stock_context", "stock_kline"].indexOf(next.area) >= 0 && modalContext) {
+    if (modalContext && next.area === modalContext.area) {
       next.title = modalContext.areaTitle;
       next.entity = modalContext.code;
       if (next.area === "stock_context") next.section = modalContext.section;
@@ -385,6 +425,8 @@
 
   function selectScope() {
     if (!scopeSelect) return;
+    following = scopeSelect.value === "auto";
+    if (following) return updateScopeOptions();
     if (scopeSelect.value === "all") {
       setContext(null);
       return;
@@ -415,7 +457,86 @@
     setContext({ dataset: { agentMenu: page, agentTitle: option ? option.textContent : page } });
   }
 
-  function updateScopeOptions() { populateScopeOptions(); }
+  function updateScopeOptions() {
+    populateScopeOptions();
+    var modal = activeModalContext();
+    if (following) {
+      var menu = menuLinks.find(function (item) { return item.dataset.agentMenu === currentPage; });
+      var title = currentPage === "short_term" ? "短线作战大屏" : (document.querySelector(".topbar h1")?.textContent || currentPage);
+      var drawer = shortTermDrawer && shortTermDrawer.open && shortTermDrawer.dataset.agentArea ? shortTermDrawer : null;
+      setContext(modal?.element || drawer || menu || {dataset:{agentMenu:currentPage, agentTitle:title}});
+    } else if (modal && context.area === modal.area) {
+      setContext(modal.element);
+    } else if (["stock_context", "stock_kline"].includes(context.area) && context.entity) {
+      selectScope();
+    } else {
+      renderContext();
+    }
+  }
+
+  // 只响应用户明确输入的导航命令。模型输出不触发任何页面动作。
+  function navigate(label) {
+    var target = menuLinks.find(function (item) {
+      return item.dataset.agentTitle === label || item.textContent.trim() === label;
+    });
+    if (target && activeModalContext()?.area !== "stock_context") {
+      target.click();
+      return true;
+    }
+    if (label === "跟单设置" && currentPage !== "short_term") {
+      location.assign("/desktop/settings#autoFollowForm");
+      return true;
+    }
+    var area = {持仓:"paperPositions", 委托:"paperOrders", 成交:"paperTrades", 跟单记录:"paperFollowDetails"}[label];
+    if (area && currentPage === "paper_trading" && !activeModalContext()) {
+      var section = document.getElementById(area);
+      if (!section) return false;
+      if (area === "paperFollowDetails") section.open = true;
+      section.closest(".panel").scrollIntoView({block:"center"});
+      setOpen(false);
+      return true;
+    }
+    var modal = activeModalContext();
+    if (modal && modal.area === "stock_context") {
+      var tab = Array.from(modal.element.querySelectorAll("[data-suite-tab]")).find(function (item) {
+        return !item.disabled && item.textContent.trim() === label;
+      });
+      if (tab) {
+        tab.click();
+        return true;
+      }
+    }
+    if (target) {
+      target.click();
+      return true;
+    }
+    var match = label.match(/^(?:个股分析\s*)?(\d{6})(?:\s*个股分析)?$/);
+    if (match && typeof window.openStockContext === "function") {
+      window.openStockContext({stock_code:match[1]});
+      return true;
+    }
+    return false;
+  }
+
+  function renderShortcuts() {
+    if (!shortcuts) return;
+    var modal = activeModalContext();
+    var labels = modal?.area === "stock_context"
+      ? ["综合总览", "操盘风控", "资金榜单", "财务三大表"]
+      : modal?.code ? [modal.code + " 个股分析"]
+      : currentPage === "paper_trading" ? ["持仓", "委托", "成交", "跟单设置"]
+      : ["模拟盘", "自选", "条件选股"].filter(function (title) {
+        return menuLinks.some(function (link) { return link.dataset.agentTitle === title && link.dataset.agentMenu !== currentPage; });
+      });
+    shortcuts.replaceChildren();
+    labels.forEach(function (label) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", function () { navigate(label); });
+      shortcuts.appendChild(button);
+    });
+  }
 
   function savePosition() {
     try {
@@ -533,13 +654,18 @@
     event.preventDefault();
     var question = input.value.trim();
     if (!question || submit.disabled) return;
+    var command = question.match(/^(?:请|帮我)?(?:打开|切到|切换到|跳转到|前往)\s*(.+?)[。！!]?$/);
+    if (command && navigate(command[1])) {
+      input.value = "";
+      return;
+    }
     var requestKey = contextKey;
     var requestContext = {
       scope: context.scope,
       page: context.page,
       area: context.scope === "page" ? context.area : ""
     };
-    var priorHistory = history.slice(-8);
+    var priorHistory = context.page === "paper_trading" && !context.area ? [] : history.slice(-8);
     appendMessage("user", question);
     history.push({ role: "user", content: question });
     saveHistory(contextKey, history);
@@ -622,12 +748,9 @@
   if (stockContextModal) new MutationObserver(updateScopeOptions).observe(stockContextModal, {
     subtree: true,
     attributes: true,
-    attributeFilter: ["aria-pressed", "aria-selected"]
+    attributeFilter: ["aria-selected"]
   });
 
-  history = readHistory(contextKey);
-  populateScopeOptions();
-  renderContext();
-  renderHistory();
+  updateScopeOptions();
   restorePetPosition();
 })();

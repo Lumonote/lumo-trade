@@ -1,4 +1,4 @@
-"""Offline browser acceptance for the grouped stock workspace and briefing.
+"""Offline browser acceptance for the flat stock workspace and briefing.
 
 Uses the real Jinja desktop template and shipped scripts. Every API response is
 fixed in this file; no application server, user config, database, or network is
@@ -22,7 +22,6 @@ from playwright.sync_api import expect, sync_playwright
 
 ORIGIN = "http://kronos.test"
 NAMES = {"600001": "样本甲", "600002": "样本乙", "600003": "缺失样本"}
-EXPECTED_GROUPS = {"overview", "trend", "capital", "fundamental", "research"}
 EXPECTED_TABS = {
     "quick", "overview", "market_cycle", "main_force_phase", "volume_price_game",
     "chip_structure", "performance", "probability", "risk_control",
@@ -99,14 +98,15 @@ def render_desktop(source, base, integration=False, active_page="workspace_test"
                       autoescape=select_autoescape(["html"]))
     document = env.get_template("desktop.html").render(
         active_page=active_page, page_title="工作台验收", page_subtitle="离线固定样本",
-        desktop_mode=True, pages={}, asset_v=lambda _: "offline-test",
+        desktop_mode=True, pages={"paper_trading": {"title": "模拟盘"}, "capital_rankings": {"title": "资金榜单"}},
+        assistant_enabled=True, asset_v=lambda _: "offline-test",
     )
     # Keep production script order while excluding independent page features.
     def keep_script(match):
         tag = match.group(0)
         scripts = "desktop_app|stock_workspace|horizons"
         if integration:
-            scripts += "|operations|price_chart|desktop_kline"
+            scripts += "|operations|price_chart|desktop_kline|agent_assistant|paper_follow"
         return tag if re.search(r"/static/lumo_(?:" + scripts + r")\.js", tag) else ""
     return re.sub(r"<script\b[^>]*>[\s\S]*?</script>", keep_script, document, flags=re.I)
 
@@ -196,7 +196,7 @@ def open_stock(page, code, *, await_complete=True):
 
 
 def click_tab(page, name):
-    # Existing in-app links use .click(), including tabs hidden by another group.
+    # Existing in-app links use .click(), including deep links from the briefing.
     page.locator(f'#stockSuiteTabs [data-suite-tab="{name}"]').evaluate("node => node.click()")
     active = page.locator(f'#stockSuiteTabs [data-suite-tab="{name}"]')
     expect(active).to_be_visible()
@@ -262,23 +262,11 @@ def exercise(page, routes, screenshots):
     assert page.evaluate("typeof window.LumoStockWorkspace") == "object"
     open_stock(page, "600001")
     expect(page.locator("#stockContextModal")).to_be_visible()
-    groups = page.locator("#stockSuiteGroups button[data-suite-group]")
-    assert set(groups.evaluate_all("nodes => nodes.map(n => n.dataset.suiteGroup)")) == EXPECTED_GROUPS
-    tabs = page.locator("#stockSuiteTabs button[data-suite-tab]")
+    expect(page.locator("#stockSuiteGroups, [data-suite-group]")).to_have_count(0)
+    tabs = page.locator("#stockSuiteTabs button[data-suite-tab]:visible")
+    expect(tabs).to_have_count(len(EXPECTED_TABS))
     assert set(tabs.evaluate_all("nodes => nodes.map(n => n.dataset.suiteTab)")) == EXPECTED_TABS
-
-    membership = {}
-    for group in sorted(EXPECTED_GROUPS):
-        page.locator(f'#stockSuiteGroups [data-suite-group="{group}"]').click()
-        visible = tabs.evaluate_all("nodes => nodes.filter(n => !n.hidden).map(n => n.dataset.suiteTab)")
-        assert visible, f"empty group: {group}"
-        for tab in visible:
-            assert tab not in membership, f"tab appears in multiple groups: {tab}"
-            membership[tab] = group
-        selected = page.locator('#stockSuiteTabs [aria-selected="true"]')
-        assert selected.count() == 1
-        expect(selected).to_be_visible()
-    assert set(membership) == EXPECTED_TABS
+    expect(page.locator('#stockSuiteTabs [aria-selected="true"]')).to_have_count(1)
 
     # Arrow navigation moves the tab stop without activating another analysis.
     click_tab(page, "quick")
@@ -299,10 +287,10 @@ def exercise(page, routes, screenshots):
     quick.press("Space")
     expect(quick).to_have_attribute("aria-selected", "true")
 
-    # Programmatic deep links into any group must update both navigation levels.
-    for target in ("overview", "financials", "capital_rankings", "market_cycle", "related_news", "risk_control"):
+    # Each analysis must be directly accessible without a group selection.
+    for target in sorted(EXPECTED_TABS):
         click_tab(page, target)
-        expect(page.locator(f'#stockSuiteGroups [data-suite-group="{membership[target]}"]')).to_have_attribute("aria-pressed", "true")
+        expect(tabs).to_have_count(len(EXPECTED_TABS))
 
     click_tab(page, "overview")
     briefing = page.locator("#suitePaneOverview .suite-briefing")
@@ -318,10 +306,10 @@ def exercise(page, routes, screenshots):
     assert details.get_attribute("open") is None
     details.locator("summary").click()
     expect(details.locator(".suite-summary-card")).to_be_visible()
-    # The pre-existing strong-pattern deep link still reaches its now-hidden group.
+    # The pre-existing strong-pattern deep link still opens the screening pane.
     details.locator("[data-jump-limit-up]").first.click()
     expect(page.locator('#stockSuitePanels [data-suite-pane="limit_up_screening"]')).to_be_visible()
-    expect(page.locator(f'#stockSuiteGroups [data-suite-group="{membership["limit_up_screening"]}"]')).to_have_attribute("aria-pressed", "true")
+    expect(tabs).to_have_count(len(EXPECTED_TABS))
     click_tab(page, "overview")
     targets = briefing.locator("[data-suite-jump]").evaluate_all("nodes => nodes.map(n => n.dataset.suiteJump)")
     assert targets
@@ -329,7 +317,7 @@ def exercise(page, routes, screenshots):
         click_tab(page, "overview")
         page.locator(f'#suitePaneOverview .suite-briefing [data-suite-jump="{target}"]').first.click()
         expect(page.locator(f'#stockSuitePanels [data-suite-pane="{target}"]')).to_be_visible()
-        expect(page.locator(f'#stockSuiteGroups [data-suite-group="{membership[target]}"]')).to_have_attribute("aria-pressed", "true")
+        expect(tabs).to_have_count(len(EXPECTED_TABS))
     click_tab(page, "overview")
     page.screenshot(path=str(screenshots / "stock-workspace-desktop.png"))
     page.set_viewport_size({"width": 1100, "height": 720})
@@ -378,7 +366,6 @@ def exercise(page, routes, screenshots):
     expect(briefing).not_to_contain_text("迟到旧摘要")
     assert not routes.external, routes.external
     assert all(method == "GET" for method, _ in routes.requests), routes.requests
-    return membership
 
 
 def exercise_operations(page, routes):
@@ -386,11 +373,9 @@ def exercise_operations(page, routes):
     open_stock(page, "600001")
     # The production operations module intentionally opens the cycle pane.
     expect(page.locator('#stockSuiteTabs [data-suite-tab="market_cycle"]')).to_have_attribute("aria-selected", "true")
-    expect(page.locator('#stockSuiteGroups [data-suite-group="trend"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#suitePaneMarketCycle [data-op-risk]")).to_be_visible()
     page.locator("#suitePaneMarketCycle [data-op-risk]").click()
     expect(page.locator('#stockSuiteTabs [data-suite-tab="risk_control"]')).to_have_attribute("aria-selected", "true")
-    expect(page.locator('#stockSuiteGroups [data-suite-group="research"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#suitePaneRiskControl")).to_be_visible()
     click_tab(page, "overview")
     expect(page.locator(".suite-briefing")).to_be_visible()
@@ -402,9 +387,56 @@ def exercise_operations(page, routes):
     routes.release(marker="包装入口迟到旧摘要")
     page.evaluate("async () => await window.__pendingStock")
     assert_current(page, "600002")
-    expect(page.locator('#stockSuiteGroups [data-suite-group="trend"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('#stockSuiteTabs [data-suite-tab="market_cycle"]')).to_have_attribute("aria-selected", "true")
     assert not routes.external, routes.external
     assert all(method == "GET" for method, _ in routes.requests), routes.requests
+
+
+def exercise_paper_and_pet(browser, source, base, screenshots):
+    routes = FixtureRoutes(source, base, integration=True)
+    routes.html = render_desktop(source, base, integration=True, active_page="paper_trading")
+    original = routes.payload
+    def payload(path, marker=None):
+        if path == "/api/paper/auto-follow":
+            return {"config": {"enabled": True, "min_score": 78, "hold_days": 5, "per_stock_amount": 20000},
+                    "last_report": {"date": "2026-06-04", "total": 2, "qualified": 1, "placed": 1, "skipped": 0},
+                    "entries": [{"code": "600001", "name": "样本甲", "score": 86, "report_date": "2026-06-04",
+                                 "status": "pending", "note": "等待下一交易日开盘价"}], "counts": {"pending": 1}}
+        if path == "/api/paper/match":
+            return {"filled_count": 0, "placed": 0, "still_pending": 1, "rejected_count": 0}
+        if path == "/api/paper/account":
+            return {"initial_cash": 1000000, "cash": 1000000, "position_value": 0, "total_equity": 1000000,
+                    "float_pnl": 0, "realized_pnl": 0}
+        return original(path, marker)
+    routes.payload = payload
+    context = browser.new_context(viewport={"width": 1370, "height": 850}, service_workers="block")
+    context.add_init_script("localStorage.setItem('kronos_risk_ack_v1','1')")
+    context.route("**/*", routes.dispatch)
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto(ORIGIN + "/desktop/workspace_test", wait_until="networkidle")
+        expect(page.locator("#paperFollowSummary")).to_contain_text("待买入 1")
+        page.locator("#paperMatchBtn").click()
+        expect(page.locator("#paperMatchBtn")).to_be_enabled()
+        page.locator("#paperFollowDetails summary").click()
+        expect(page.locator("#paperFollowList")).to_contain_text("等待下一交易日开盘价")
+        page.screenshot(path=str(screenshots / "paper-follow.png"))
+        page.locator("[data-follow-code]").click()
+        expect(page.locator("#suitePaneMarketCycle")).to_be_visible()
+        page.locator("#lumoAgentToggle").click()
+        page.locator("#lumoAgentShortcuts").get_by_text("资金榜单").click()
+        expect(page.locator('[data-suite-pane="capital_rankings"]')).to_be_visible()
+        page.locator("#lumoAgentQuestion").fill("切换到操盘风控")
+        page.locator("#lumoAgentQuestion").press("Enter")
+        expect(page.locator("#suitePaneRiskControl")).to_be_visible()
+        expect(page.locator("#lumoAgentScope option:checked")).to_contain_text("600001 · 操盘风控")
+        page.screenshot(path=str(screenshots / "pet-stock.png"))
+        assert [path for method, path in routes.requests if method == "POST"] == ["/api/paper/match"]
+        assert not routes.external and not errors, (routes.external, errors)
+    finally:
+        context.close()
 
 
 def main():
@@ -427,7 +459,7 @@ def main():
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
-            membership = exercise(page, routes, screenshots)
+            exercise(page, routes, screenshots)
             assert not errors, errors
             integration_routes = FixtureRoutes(source, base, integration=True)
             integration_context = browser.new_context(viewport={"width": 1440, "height": 920}, service_workers="block")
@@ -440,7 +472,8 @@ def main():
                 assert not errors, errors
             finally:
                 integration_context.close()
-            print(json.dumps({"passed": True, "tabs": len(membership), "groups": len(EXPECTED_GROUPS),
+            exercise_paper_and_pet(browser, source, base, screenshots)
+            print(json.dumps({"passed": True, "tabs": len(EXPECTED_TABS), "groups": 0, "paper_and_pet": True,
                               "race_scenarios": 6, "operations_wrapper": True, "briefing_edges": 7,
                               "keyboard_navigation": True, "screenshots": str(screenshots)}, ensure_ascii=False))
         except Exception:

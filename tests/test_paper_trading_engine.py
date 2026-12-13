@@ -26,8 +26,7 @@ def paper_mod(tmp_path, monkeypatch):
     c.row_factory = sqlite3.Row
     migrate(c)
     getter = lambda: c  # noqa: E731
-    from data_store import connection
-    monkeypatch.setattr(connection, "get_conn", getter)
+    # 只替换被测服务的连接，避免后导入的行情仓库缓存已关闭的临时连接。
     import webui.services.paper_trading_service as mod
     monkeypatch.setattr(mod, "get_conn", getter)
     yield mod
@@ -158,6 +157,48 @@ def test_settle_rejects_open_buy_when_cash_insufficient_at_fill(paper_mod):
 
 
 # ----------------------------- 盯市 / 权益曲线 -----------------------------
+
+def test_open_fill_is_atomic_against_cancel_and_duplicate_replay(paper_mod):
+    svc = _svc(paper_mod)
+    cancelled = svc.place_order("600027", "buy", "open", qty=100)
+    svc.cancel_order(cancelled["id"])
+    assert svc._fill_pending(cancelled, 10, "2026-06-05") == "skipped"
+    assert svc.get_order(cancelled["id"])["status"] == "cancelled"
+    order = svc.place_order("600027", "buy", "open", qty=100)
+    assert svc._fill_pending(order, 10, "2026-06-05") == "filled"
+    assert svc._fill_pending(order, 10, "2026-06-05") == "skipped"
+    assert len(svc.trades()) == 1
+    assert svc.positions()[0]["qty"] == 100
+
+
+def test_today_open_waits_for_session_close_and_limit_wait_for_complete_bar(paper_mod):
+    svc = _svc(paper_mod)
+    for pt in ("open", "close", "limit"):
+        svc.place_order("600027", "buy", pt, qty=100, limit_price=10)
+    loader = lambda _: _daily([("2026-06-05", 9.0, 10.1, 8.6, 10)])
+    for hour, minute, fills in [(9, 29, 0), (9, 31, 1), (14, 59, 0), (15, 0, 2)]:
+        later = _svc(paper_mod, now=datetime(2026, 6, 5, hour, minute))
+        assert later.settle(ohlcv_loader=loader)["filled_count"] == fills
+    assert svc.orders("pending") == []
+    assert svc.positions()[0]["qty"] == 300
+
+
+def test_missing_or_invalid_open_retries_without_poisoning_other_orders(paper_mod, monkeypatch):
+    svc = _svc(paper_mod)
+    for code in ("600027", "000001"):
+        svc.place_order(code, "buy", "open", qty=100, name="样本")
+    monkeypatch.setattr(paper_mod, "_load_daily", lambda code: _daily([("2026-06-04", 8, 9, 7, 8)]))
+    later = _svc(paper_mod, now=datetime(2026, 6, 5, 9, 31))
+    def refresh(code, period, limit):
+        assert (period, limit) == ("1d", 2)
+        return [{"date": "2026-06-05", "open": 0 if code == "600027" else 11,
+                 "high": 12, "low": 9, "close": 10, "volume": 100}], "sqlite:sina", None
+    assert later.settle(ohlcv_loader=later.matching_loader(refresh))["filled_count"] == 1
+    assert later.orders("pending")[0]["ts_code"] == "600027"
+    assert later.trades()[0]["price"] == 11
+    assert later.settle(ohlcv_loader=later.matching_loader(lambda *a, **kw: ([], "sqlite", "行情缺失")))["still_pending"] == 1
+    assert later.settle(ohlcv_loader=lambda _: _daily([("2026-06-05", 10, 12, 9, 11)]))["filled_count"] == 1
+
 
 def test_mark_to_market_writes_equity_curve_and_daily_pnl(paper_mod):
     svc = _svc(paper_mod, quotes={"600027": {"price": 10.0}})

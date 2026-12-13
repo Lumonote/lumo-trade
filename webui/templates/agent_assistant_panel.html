@@ -6,7 +6,7 @@
     <div>
       <span class="lumo-agent-eyebrow">LUMO DATA ASSISTANT</span>
       <h2 id="lumoAgentTitle">业务数据问答</h2>
-      <p>只读查询已接入数据，并标注来源与日期</p>
+      <p id="lumoAgentHint">可打开页面和切换页签，交易操作请在模拟盘完成</p>
     </div>
     <div class="lumo-agent-actions">
       <button id="lumoAgentClear" type="button" title="清空当前范围对话">清空</button>
@@ -19,6 +19,7 @@
       <option value="all">全部已接入数据集</option>
     </select>
   </label>
+  <div id="lumoAgentShortcuts" class="lumo-agent-shortcuts" aria-label="页面快捷操作"></div>
   <div id="lumoAgentMessages" class="lumo-agent-messages" aria-live="polite" aria-relevant="additions text">
     <div class="lumo-agent-welcome">先选择查询范围，再输入问题。</div>
   </div>

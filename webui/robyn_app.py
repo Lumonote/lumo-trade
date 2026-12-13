@@ -1445,7 +1445,19 @@ def paper_cancel_order(request: Request, order_id=None) -> Response:
 def paper_reset(request: Request) -> Response:
     body = _request_json(request) or {}
     initial = body.get("initial_cash")
-    return _json_response(webui_core.PAPER_TRADING_SERVICE.reset(initial_cash=initial))
+    return _json_response(webui_core.AUTO_FOLLOW_SERVICE.reset_account(initial_cash=initial))
+
+
+@_native_get("/api/paper/auto-follow")
+def paper_auto_follow_status(request: Request) -> Response:
+    return _json_response(webui_core.AUTO_FOLLOW_SERVICE.status())
+
+
+@_native_post("/api/paper/match")
+def paper_match(request: Request) -> Response:
+    follow = webui_core.follow_opportunity_report()
+    result = webui_core.run_paper_matching()
+    return _json_response({**result, "placed": (follow or {}).get("placed", 0)})
 
 
 @_native_post("/api/paper/settle")
@@ -2143,7 +2155,13 @@ def stock_financial_statements(request: Request) -> Response:
 @_native_post("/api/settings/auto-follow")
 def save_auto_follow_settings(request: Request) -> Response:
     """保存模拟盘自动跟单配置（开关 / 最低档位 / 单票金额 / 持有天数 / 买入方式）。"""
-    return _json_response(webui_core.CONFIGURATION_SERVICE.save_auto_follow_settings(_request_json(request)))
+    result = webui_core.CONFIGURATION_SERVICE.save_auto_follow_settings(_request_json(request))
+    if result["auto_follow"]["enabled"]:
+        try:
+            result["follow"] = webui_core.follow_opportunity_report()
+        except Exception as exc:
+            result["warning"] = f"配置已保存，今日报告检查失败：{exc}"
+    return _json_response(result)
 
 
 def _watchlist_response(operation, *args, **kwargs) -> Response:

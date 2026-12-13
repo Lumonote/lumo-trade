@@ -72,6 +72,54 @@ def test_agent_query_api_and_llm_gated_page_panel(robyn_module, monkeypatch):
     assert response.json()["echo"] == "查看市场数据"
 
 
+def test_paper_report_recovery_match_and_local_pet_query(robyn_module, tmp_path, monkeypatch):
+    from datetime import datetime
+    from robyn.testing import TestClient
+    from data_store import connection
+    core = robyn_module.webui_core
+    monkeypatch.setenv("KRONOS_SQLITE_PATH", str(tmp_path / "follow.sqlite"))
+    connection.reset_for_testing()
+    now = [datetime(2026, 6, 4, 16, 30)]
+    monkeypatch.setattr(core.PAPER_TRADING_SERVICE, "_now_fn", lambda: now[0])
+    monkeypatch.setattr(core.AUTO_FOLLOW_SERVICE, "_now_fn", lambda: now[0])
+    monkeypatch.setattr(core.PAPER_TRADING_SERVICE, "_quote_provider", lambda _: {})
+    monkeypatch.setattr(core, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(robyn_module.agent_assistant_service, "_enabled_models", lambda: pytest.fail("台账留在本地"))
+    def history(code, period, limit):
+        assert (code, period) == ("600027", "1d")
+        return [{"date": "2026-06-05", "open": 10, "close": 11, "low": 9, "high": 12, "volume": 20000}], "sqlite:sina", None
+    monkeypatch.setattr(core.STOCK_KLINE_SERVICE, "history", history)
+    report = tmp_path / "opportunity_top10_20260604_160000.md"
+    try:
+        with TestClient(robyn_module.app) as client:
+            config = {"enabled": True, "min_score": 78, "per_stock_amount": 20000}
+            (tmp_path / "opportunity_top10_20260603_160000.md").write_text(
+                "|1|600002|旧榜|88|【入选原因】样本|", encoding="utf-8")
+            assert client.post("/api/settings/auto-follow", json_data=config).json()["follow"] is None
+            report.write_text("# 本日榜单", encoding="utf-8")
+            report.with_suffix(".signals.json").write_text(
+                '[{"code":"600027","name":"样本","total_score":82},{"code":"600000","total_score":63}]',
+                encoding="utf-8")
+            assert core.follow_opportunity_report()["placed"] == 1
+            assert client.post("/api/paper/match", json_data={}).json()["placed"] == 0
+            assert client.get("/api/paper/auto-follow").json()["counts"] == {"pending": 1}
+            ask = {"question": "为什么自动跟单还没买入？", "scope": "page", "page": "paper_trading"}
+            assert "等待下一交易日开盘" in client.post("/api/agent/query", json_data=ask).json()["answer"]
+            now[0] = datetime(2026, 6, 5, 9, 31)
+            assert core.run_paper_matching()["filled_count"] == 1
+            assert client.post("/api/paper/match", json_data={}).json()["filled_count"] == 0
+            assert client.get("/api/paper/auto-follow").json()["counts"] == {"holding": 1}
+            assert client.get("/api/paper/positions").json()["positions"][0]["qty"] == 2000
+            assert client.get("/api/paper/trades").json()["trades"][0]["price"] == 10
+            for question, expected in [("我的持仓", "2000 股"), ("成交记录", "成交价 10.00"),
+                                       ("帮我清仓", "手动确认"), ("我的委托", "0 条")]:
+                ask["question"] = question
+                assert expected in client.post("/api/agent/query", json_data=ask).json()["answer"]
+            assert len(client.get("/api/paper/trades").json()["trades"]) == 1
+    finally:
+        connection.reset_for_testing()
+
+
 def test_watchlist_storage_error_is_not_a_successful_empty_response(robyn_module):
     from robyn.testing import TestClient
 

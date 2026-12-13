@@ -19,6 +19,7 @@ import math
 import re
 from contextlib import contextmanager
 from datetime import datetime
+from functools import lru_cache
 from typing import Optional
 
 from data_store.connection import get_conn
@@ -146,7 +147,7 @@ class PaperTradingService:
             initial = self._settings()["initial_cash"]
             now_iso = self._now_iso()
             get_conn().execute(
-                "INSERT INTO paper_account(id, initial_cash, cash, created_at, updated_at) "
+                "INSERT OR IGNORE INTO paper_account(id, initial_cash, cash, created_at, updated_at) "
                 "VALUES(1, ?, ?, ?, ?)",
                 (initial, initial, now_iso, now_iso),
             )
@@ -309,7 +310,7 @@ class PaperTradingService:
         now_iso, trade_date = self._now_iso(), self._trade_date()
 
         def reject(reason, *, pt=None):
-            oid = self._insert_order(code, name, side or "buy", pt or price_type or "market",
+            oid = self._insert_order(code, name, side if side in ("buy", "sell") else "buy", pt or price_type or "market",
                                      limit_price, qty, amount, "rejected", now_iso, trade_date, note=reason)
             return self.get_order(oid)
 
@@ -317,21 +318,38 @@ class PaperTradingService:
             return reject("方向无效", pt="market")
         if price_type not in ("market", "open", "close", "limit"):
             return reject("价格类型无效", pt="market")
-        if price_type == "limit" and not limit_price:
+        if price_type == "limit" and (not limit_price or not math.isfinite(limit_price) or limit_price <= 0):
             return reject("指定价(limit)需填写限价")
+        if (qty is not None and qty <= 0) or (amount is not None and (not math.isfinite(amount) or amount <= 0)):
+            return reject("股数和金额必须为正数")
         if not qty and not amount:
             return reject("需填写股数或金额")
 
         if price_type == "market":
             price = self._quote_price(code)
-            if not price or price <= 0:
+            if not price or not math.isfinite(price) or price <= 0:
                 return reject("无实时报价,无法即时成交")
             return self._fill_market(code, name, side, price, qty, amount, now_iso, trade_date)
 
         # open / close / limit → pending,等 Phase 5 撮合回放
         oid = self._insert_order(code, name, side, price_type, limit_price, qty, amount,
-                                 "pending", now_iso, trade_date)
+                                 "pending", now_iso, trade_date, note=note or None)
         return self.get_order(oid)
+
+    def place_follow_order(self, key, code, side, price_type, *, name, qty=None, amount=None):
+        """SQLite 写锁内去重，委托已写而跟单台账未保存时仍可恢复。"""
+        if price_type not in ("open", "close"):
+            raise ValueError("自动跟单仅支持开盘或收盘价委托")
+        marker = f"自动跟单 {key}" if side == "buy" else f"跟单到期 {key}"
+        with self._txn() as conn:
+            row = conn.execute(
+                "SELECT * FROM paper_order WHERE ts_code=? AND side=? AND (note=? OR note LIKE ?) LIMIT 1",
+                (code, side, marker, marker + "[%"),
+            ).fetchone()
+            if row:
+                return {**dict(row), "recovered": True}
+            return self.place_order(code, side, price_type, qty=qty, amount=amount,
+                                    name=name or code, note=marker)
 
     def import_historical_buy(self, ts_code, *, name="", price=None, qty=None, trade_date=None,
                               note="历史买入导入") -> dict:
@@ -359,7 +377,7 @@ class PaperTradingService:
             normalized_price = float(price)
         except (TypeError, ValueError):
             normalized_price = 0.0
-        if normalized_price <= 0:
+        if not math.isfinite(normalized_price) or normalized_price <= 0:
             return reject("历史买入需填写成交价")
 
         try:
@@ -378,15 +396,14 @@ class PaperTradingService:
         gross = normalized_price * normalized_qty
         fee = self._fees(gross, "buy", self._settings())
         total_cost = gross + fee
-        if total_cost > float(self.ensure_account()["cash"]) + 1e-9:
-            return reject(
-                "资金不足",
-                order_date=order_date,
-                normalized_qty=normalized_qty,
-                normalized_price=normalized_price,
-            )
-
         with self._txn() as conn:
+            if total_cost > float(self.ensure_account()["cash"]) + 1e-9:
+                return reject(
+                    "资金不足",
+                    order_date=order_date,
+                    normalized_qty=normalized_qty,
+                    normalized_price=normalized_price,
+                )
             order_id = self._insert_order(
                 code, name, "buy", "market", None, normalized_qty, None,
                 "filled", traded_at, order_date,
@@ -408,7 +425,7 @@ class PaperTradingService:
             return order
         get_conn().execute(
             "UPDATE paper_order SET status='cancelled', "
-            "note=COALESCE(note, '') || '[用户撤单]' WHERE id=?",
+            "note=COALESCE(note, '') || '[用户撤单]' WHERE id=? AND status='pending'",
             (int(order_id),),
         )
         return self.get_order(order_id)
@@ -429,44 +446,44 @@ class PaperTradingService:
         gross = price * qty
         fee = self._fees(gross, side, s)
 
-        if side == "buy":
-            total_cost = gross + fee
-            if total_cost > float(self.ensure_account()["cash"]) + 1e-9:
-                oid = self._insert_order(code, name, side, "market", None, qty, amount,
-                                         "rejected", now_iso, trade_date, note="资金不足")
-                return self.get_order(oid)
-            with self._txn() as conn:
-                order_id = self._insert_order(code, name, "buy", "market", None, qty, amount,
-                                              "filled", now_iso, trade_date,
-                                              filled_price=price, filled_qty=qty, fee=fee)
-                self._apply_buy(conn, code, name, qty, total_cost, price, gross, fee, order_id, now_iso, trade_date)
-            result = self.get_order(order_id)
-            result["realized_pnl"] = None
-            return result
-
-        # sell
-        pos = get_conn().execute(
-            "SELECT qty, avg_cost FROM paper_position WHERE ts_code=?", (code,)
-        ).fetchone()
-        if not pos or int(pos["qty"]) < qty:
-            oid = self._insert_order(code, name, side, "market", None, qty, amount,
-                                     "rejected", now_iso, trade_date, note="持仓不足")
-            return self.get_order(oid)
-        avg_cost = float(pos["avg_cost"])
-        net = gross - fee
-        realized = net - avg_cost * qty
-        remaining = int(pos["qty"]) - qty
         with self._txn() as conn:
-            order_id = self._insert_order(code, name, "sell", "market", None, qty, amount,
+            reason, pos = self._check_fill(conn, code, side, qty, gross + fee)
+            if reason:
+                oid = self._insert_order(code, name, side, "market", None, qty, amount,
+                                         "rejected", now_iso, trade_date, note=reason)
+                return self.get_order(oid)
+            order_id = self._insert_order(code, name, side, "market", None, qty, amount,
                                           "filled", now_iso, trade_date,
                                           filled_price=price, filled_qty=qty, fee=fee)
-            self._apply_sell(conn, code, name, qty, net, price, gross, fee, realized,
-                             remaining, order_id, now_iso, trade_date)
-        result = self.get_order(order_id)
-        result["realized_pnl"] = realized
-        return result
+            realized = self._book_fill(conn, code, name, qty, price, gross, fee, order_id, now_iso, trade_date, pos)
+            result = self.get_order(order_id)
+            result["realized_pnl"] = realized
+            return result
 
     # ----------------------------- 内部写 -----------------------------
+
+    def _check_fill(self, conn, code, side, qty, cost):
+        """与记账共用同一个写事务，卖单同时返回锁定的持仓快照。"""
+        if qty < 100:
+            return "数量不足一手(100股)", None
+        if side == "buy":
+            if cost > float(self.ensure_account()["cash"]) + 1e-9:
+                return "资金不足", None
+            return None, None
+        pos = conn.execute("SELECT qty, avg_cost FROM paper_position WHERE ts_code=?", (code,)).fetchone()
+        if not pos or int(pos["qty"]) < qty:
+            return "持仓不足", None
+        return None, pos
+
+    def _book_fill(self, conn, code, name, qty, price, gross, fee, order_id, traded_at, day, sell_position):
+        if sell_position is None:
+            self._apply_buy(conn, code, name, qty, gross + fee, price, gross, fee, order_id, traded_at, day)
+            return None
+        net = gross - fee
+        realized = net - float(sell_position["avg_cost"]) * qty
+        self._apply_sell(conn, code, name, qty, net, price, gross, fee, realized,
+                         int(sell_position["qty"]) - qty, order_id, traded_at, day)
+        return realized
 
     def _insert_order(self, code, name, side, price_type, limit_price, qty, amount, status,
                       now_iso, trade_date, *, filled_price=None, filled_qty=None, fee=None, note=None) -> int:
@@ -522,6 +539,37 @@ class PaperTradingService:
 
     # ----------------------------- 撮合引擎(Phase 5) -----------------------------
 
+    def matching_loader(self, history):
+        """复用个股 K 线的缓存、交易日历和多源补数；同一轮撮合/盯市每只只读一次。"""
+        import pandas as pd
+
+        starts = dict(get_conn().execute("""
+            SELECT ts_code, MIN(day) FROM (
+                SELECT ts_code, created_date AS day FROM paper_order WHERE status='pending'
+                UNION ALL
+                SELECT ts_code, substr(opened_at,1,10) FROM paper_position WHERE qty>0
+            ) GROUP BY ts_code
+        """).fetchall())
+        today = self._now().date()
+
+        @lru_cache(maxsize=None)
+        def load(code):
+            if not re.fullmatch(r"\d{6}", code):
+                return None
+            try:
+                start = datetime.fromisoformat(starts.get(code) or today.isoformat()).date()
+                rows, _, _ = history(code, "1d", limit=max(2, (today - start).days + 1))
+                if rows:
+                    frame = pd.DataFrame(rows).rename(columns={"date": "timestamps"})
+                    if "volume" in frame:
+                        frame = frame[frame["volume"].isna() | (frame["volume"] > 0)]
+                    return frame
+            except Exception:  # 远程补数或行情缓存不可用时仍允许回放本地日线
+                pass
+            return _load_daily(code)
+
+        return load
+
     def settle(self, as_of=None, *, ohlcv_loader=None) -> dict:
         """惰性补算所有 pending 委托。
 
@@ -536,12 +584,15 @@ class PaperTradingService:
         ).fetchall()
         filled, rejected, still = [], [], 0
         for row in pending:
+            if row["created_date"] >= as_of:
+                still += 1
+                continue
             outcome = self._settle_one(dict(row), as_of, loader)
             if outcome == "filled":
                 filled.append(row["id"])
             elif outcome == "rejected":
                 rejected.append(row["id"])
-            else:
+            elif outcome == "pending":
                 still += 1
         return {
             "as_of": as_of,
@@ -565,13 +616,19 @@ class PaperTradingService:
             day = _bar_day(bar)
             if created and day <= created:   # created_date 之后(严格)才回放
                 continue
-            if day > as_of:
+            if day > as_of or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
                 continue
+            if day == self._trade_date():
+                # 盘中只能使用已知的开盘价，日内高低及收盘价要到收盘后才确定。
+                cutoff = "09:30" if order["price_type"] == "open" else "15:00"
+                if (self._now().strftime("%H:%M") < cutoff or
+                        (order["price_type"] != "open" and bar.get("provisional") == 1)):
+                    continue
             days.append((day, bar))
         days.sort(key=lambda x: x[0])
         for day, bar in days:
             price = self._match_price(order, bar)
-            if price is not None:
+            if price is not None and math.isfinite(price) and price > 0:
                 return self._fill_pending(order, float(price), day)
         return "pending"
 
@@ -579,13 +636,13 @@ class PaperTradingService:
         pt = order["price_type"]
         side = order["side"]
         try:
-            o, h, lo, c = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
+            if pt in ("open", "close"):
+                return float(bar[pt])
+            o, h, lo = float(bar["open"]), float(bar["high"]), float(bar["low"])
         except (TypeError, ValueError, KeyError):
             return None
-        if pt == "open":
-            return o
-        if pt == "close":
-            return c
+        if not all(math.isfinite(value) and value > 0 for value in (o, h, lo)):
+            return None
         if pt == "limit":
             lim = order["limit_price"]
             if lim in (None, ""):
@@ -608,50 +665,26 @@ class PaperTradingService:
             qty = int(float(order["amount_budget"]) // (price * 100)) * 100
         qty = (int(qty) // 100) * 100 if qty else 0
         traded_at = f"{day} 09:30:00" if order["price_type"] == "open" else f"{day} 15:00:00"
-        if qty < 100:
-            self._reject_pending(order_id, "数量不足一手(100股)")
-            return "rejected"
         gross = price * qty
         fee = self._fees(gross, side, s)
-
-        if side == "buy":
-            total_cost = gross + fee
-            if total_cost > float(self.ensure_account()["cash"]) + 1e-9:
-                self._reject_pending(order_id, "资金不足")
-                return "rejected"
-            with self._txn() as conn:
-                conn.execute(
-                    "UPDATE paper_order SET status='filled', filled_at=?, filled_price=?, filled_qty=?, fee=? WHERE id=?",
-                    (traded_at, price, qty, fee, order_id),
-                )
-                self._apply_buy(conn, code, name, qty, total_cost, price, gross, fee, order_id, traded_at, day)
-            return "filled"
-
-        # sell
-        pos = get_conn().execute(
-            "SELECT qty, avg_cost FROM paper_position WHERE ts_code=?", (code,)
-        ).fetchone()
-        if not pos or int(pos["qty"]) < qty:
-            self._reject_pending(order_id, "持仓不足")
-            return "rejected"
-        avg_cost = float(pos["avg_cost"])
-        net = gross - fee
-        realized = net - avg_cost * qty
-        remaining = int(pos["qty"]) - qty
+        # 行情获取可能很慢。拿到写锁后重新检查订单、余额和持仓，避免手动/后台重复成交。
         with self._txn() as conn:
+            current = self.get_order(order_id)
+            if not current or current["status"] != "pending":
+                return "skipped"
+            reason, pos = self._check_fill(conn, code, side, qty, gross + fee)
+            if reason:
+                conn.execute(
+                    "UPDATE paper_order SET status='rejected', note=COALESCE(note, '') || ? WHERE id=?",
+                    (f"[{reason}]", order_id),
+                )
+                return "rejected"
             conn.execute(
                 "UPDATE paper_order SET status='filled', filled_at=?, filled_price=?, filled_qty=?, fee=? WHERE id=?",
                 (traded_at, price, qty, fee, order_id),
             )
-            self._apply_sell(conn, code, name, qty, net, price, gross, fee, realized,
-                             remaining, order_id, traded_at, day)
+            self._book_fill(conn, code, name, qty, price, gross, fee, order_id, traded_at, day, pos)
         return "filled"
-
-    def _reject_pending(self, order_id, reason) -> None:
-        get_conn().execute(
-            "UPDATE paper_order SET status='rejected', note=COALESCE(note, '') || ? WHERE id=?",
-            (f"[{reason}]", int(order_id)),
-        )
 
     # ----------------------------- 盯市 / 权益曲线 -----------------------------
 

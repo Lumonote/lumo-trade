@@ -53,8 +53,8 @@ def test_scope_selector_keeps_menu_context_independent_of_pointer_and_pet_positi
 
     page.mouse.move(menu_x, menu_y)
     scope = page.locator("#lumoAgentScope")
-    assert scope.input_value() == "all"
-    assert scope.locator("option").all_text_contents() == ["全部已接入数据集", "大盘体检", "成长研究"]
+    assert scope.input_value() == "auto"
+    assert scope.locator("option").all_text_contents() == ["跟随页面 · 大盘体检", "全部已接入数据集", "大盘体检", "成长研究"]
     assert page.locator(".lumo-agent-pet-label, .lumo-agent-pet-hint").count() == 0
 
     page.locator("#lumoAgentToggle").click()
@@ -103,10 +103,10 @@ def test_scope_selector_includes_short_term_panels_and_stays_selected_on_overlay
     values = options.evaluate_all("items => items.map(item => item.value)")
     labels = options.all_text_contents()
     assert values == [
-        "all", "page:short_term", "area:short_term:sector_radar",
+        "auto", "all", "page:short_term", "area:short_term:sector_radar",
         "area:short_term:stock_alerts", "area:short_term:news",
     ]
-    assert labels == ["全部已接入数据集", "短线作战大屏", "板块异动雷达", "个股异动", "市场快讯流"]
+    assert labels == ["跟随页面 · 短线作战大屏", "全部已接入数据集", "短线作战大屏", "板块异动雷达", "个股异动", "市场快讯流"]
 
     scope.select_option("area:short_term:sector_radar")
     assert "板块异动雷达" in page.locator("#lumoAgentQuestion").get_attribute("placeholder")
@@ -134,6 +134,64 @@ def test_scope_selector_does_not_change_when_stock_modal_opens(browser):
     page.locator("#stockContextModal").evaluate("element => { element.hidden = false; }")
     assert scope.input_value() == "page:growth_research"
     assert scope.locator("option[value='area:market_health:stock_context']").count() == 1
+    page.close()
+
+
+def test_pet_follows_selected_stock_and_reads_only_the_active_pane(browser):
+    page = assistant_page(browser, page_body="""
+      <main class="content">底层页面旧内容</main>
+      <div id="stockContextModal" hidden data-agent-code="600519">
+        <div data-agent-area="stock_context" data-agent-area-title="个股工作台">
+          <button data-suite-tab="overview" aria-selected="true">综合总览</button>
+          <button data-suite-tab="risk_control" aria-selected="false">操盘风控</button>
+          <div data-suite-pane="overview">总览原内容</div>
+          <div data-suite-pane="risk_control" class="hidden">风险指标 42<input value="不可见值"></div>
+        </div>
+      </div>""")
+    page.evaluate("""() => {
+      const modal = document.getElementById("stockContextModal");
+      modal.hidden = false;
+      modal.addEventListener('click', e => {
+        modal.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b === e.target));
+        modal.querySelectorAll('[data-suite-pane]').forEach(p => p.classList.toggle('hidden', p.dataset.suitePane !== e.target.dataset.suiteTab));
+      });
+      window.fetch = async (_, opts) => {
+        window.sent = JSON.parse(opts.body);
+        return {ok:true,json:async () => ({success:true, answer:'样本回答'})};
+      };
+    }""")
+    page.locator("#lumoAgentToggle").click()
+    page.locator("#lumoAgentShortcuts").get_by_text("操盘风控").click()
+    page.locator("#lumoAgentQuestion").fill("解释当前页面")
+    page.locator("#lumoAgentSubmit").click()
+    request = page.evaluate("window.sent")
+    assert request["area"] == "stock_context"
+    assert request["filters"]["code"] == "600519"
+    assert request["filters"]["section"] == "risk_control"
+    assert request["display"] == "风险指标 42"
+    page.locator("#stockContextModal").evaluate("m => m.dataset.agentCode='000001'")
+    assert "000001" in page.locator("#lumoAgentQuestion").get_attribute("placeholder")
+    assert page.locator(".lumo-agent-message").count() == 0
+    page.locator("#stockContextModal").evaluate("m => m.hidden=true")
+    assert "大盘体检" in page.locator("#lumoAgentQuestion").get_attribute("placeholder")
+    page.close()
+
+
+def test_pet_pinned_scope_excludes_other_page_and_configuration_text(browser):
+    page = assistant_page(browser, page_name="settings", page_body='<main class="content">配置中的敏感文本</main>')
+    page.evaluate("""() => {
+      window.sent = [];
+      window.fetch = async (_, opts) => {
+        window.sent.push(JSON.parse(opts.body));
+        return {ok:true,json:async () => ({success:true, answer:"已查询"})};
+      };
+    }""")
+    page.locator("#lumoAgentToggle").click()
+    for scope in ["auto", "page:growth_research", "all"]:
+        page.locator("#lumoAgentScope").select_option(scope)
+        page.locator("#lumoAgentQuestion").fill("查询")
+        page.locator("#lumoAgentSubmit").click()
+    assert [r["display"] for r in page.evaluate("window.sent")] == ["", "", ""]
     page.close()
 
 
