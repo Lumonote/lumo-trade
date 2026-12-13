@@ -26,8 +26,6 @@ def paper_mod(tmp_path, monkeypatch):
     migrate(c)
 
     getter = lambda: c  # noqa: E731
-    from data_store import connection
-    monkeypatch.setattr(connection, "get_conn", getter)
     import webui.services.paper_trading_service as mod
     monkeypatch.setattr(mod, "get_conn", getter)
     yield mod
@@ -133,6 +131,41 @@ def test_same_report_same_stock_is_idempotent(paper_mod, tmp_path):
 
 
 # ----------------------------- 4. 持有到期平仓 -----------------------------
+
+def test_follow_recovers_order_after_interrupted_state_write(paper_mod, tmp_path, monkeypatch):
+    paper = _paper_svc(paper_mod)
+    follow = _auto_svc(tmp_path, paper, {"enabled": True})
+    report = _report([_item("600027", 85)])
+    with monkeypatch.context() as patch:
+        def interrupted(_state):
+            raise OSError("模拟写入中断")
+        patch.setattr(follow, "_save_state", interrupted)
+        with pytest.raises(OSError):
+            follow.follow_report(report)
+    assert follow.follow_report(report)["skipped"] == 1
+    assert follow.status()["counts"] == {"pending": 1}
+    assert len(paper.orders()) == 1
+
+
+def test_follow_status_distinguishes_buys_rejections_and_cancellations(paper_mod, tmp_path):
+    svc = _paper_svc(paper_mod)
+    follow = _auto_svc(tmp_path, svc, {"enabled": True, "per_stock_amount": 2000})
+    report = _report([_item("600027", 88), _item("000001", 79), _item("600019", 81),
+                      _item("600010", float("nan")), {**_item("000002", 89), "degraded": True}])
+    assert follow.follow_report(report)["placed"] == 3
+    assert follow.status()["counts"] == {"pending": 3}
+    svc.cancel_order(svc.orders("pending")[0]["id"])
+    assert follow.status()["counts"] == {"pending": 2, "cancelled": 1}
+    svc.settle("2026-06-05", ohlcv_loader=lambda code: _daily_df(["2026-06-05"], 30 if code == "000001" else 10))
+    follow.process_eod("2026-06-05", check_expiry=False)
+    status = follow.status()
+    assert status["counts"] == {"holding": 1, "cancelled": 1, "rejected": 1}
+    assert any("不足一手" in e["note"] for e in status["entries"])
+    follow.reset_account(50000)
+    assert follow.status()["entries"] == []
+    assert follow.follow_report(report)["placed"] == 0
+    assert svc.orders() == []
+
 
 def test_expiry_places_sell_and_closes_position(paper_mod, tmp_path):
     # 可推进的时钟：模拟跨多个交易日运行(生产中 now_fn=datetime.now)

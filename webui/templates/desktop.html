@@ -13,9 +13,7 @@
     <link rel="stylesheet" href="/static/lumo_operations.css?v={{ asset_v('lumo_operations.css') }}" />
     <link rel="stylesheet" href="/static/lumo_price_chart.css?v={{ asset_v('lumo_price_chart.css') }}" />
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
-    {% if assistant_enabled %}
     <link rel="stylesheet" href="/static/lumo_agent_assistant.css?v={{ asset_v('lumo_agent_assistant.css') }}" />
-    {% endif %}
     {% if active_page == 'stock_journal' %}
     <link rel="stylesheet" href="/static/lumo_stock_journal.css?v={{ asset_v('lumo_stock_journal.css') }}" />
     {% endif %}
@@ -652,8 +650,25 @@
                   <input id="paperResetCash" type="number" value="1000000" min="10000" step="10000" />
                 </label>
                 <button class="button secondary" type="button" id="paperResetBtn">重置账户</button>
-                <span class="panel-meta control-help">模拟撮合(日K近似,非分时);重置会清空持仓/委托/成交流水</span>
+                <span class="panel-meta control-help">日 K 模拟撮合。重置将清空持仓、委托、成交及跟单记录。</span>
               </div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">自动跟单</h2>
+              <span class="panel-meta" id="paperFollowMeta">正在读取跟单配置…</span>
+              <div class="actions">
+                <a class="button secondary compact" href="/desktop/settings#autoFollowForm">跟单设置</a>
+                <button class="button compact" type="button" id="paperMatchBtn" title="检查今日榜单，按已有行情撮合到期委托">检查并撮合</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <p class="item-meta" id="paperFollowSummary" role="status"></p>
+              <details id="paperFollowDetails" hidden>
+                <summary>最近跟单记录</summary>
+                <div id="paperFollowList" class="list"></div>
+              </details>
             </div>
           </div>
           <div class="panel">
@@ -1403,12 +1418,18 @@
               <span id="autoFollowMeta" class="panel-meta">读取中</span>
             </div>
             <form id="autoFollowForm" class="panel-body">
-              <p class="item-meta">机会挖掘报告生成后，对达档股票自动以<strong>次日开盘价</strong>在模拟盘建仓，持有 N 个交易日后自动挂次日开盘价卖单平仓（同一报告同一股票不重复下单）。仅模拟盘记账，不涉及真实资金。</p>
+              <p class="item-meta">开启后检查今日最新机会榜及后续新榜，达标股票按下一交易日开盘价或收盘价模拟买入。同日同股只挂一次，持有到期后挂下一交易日开盘卖单。关闭后继续管理已有委托和持仓。</p>
               <div class="form-grid" style="margin-top: 10px;">
                 <label>自动跟单
                   <select name="enabled">
                     <option value="0">关闭（默认）</option>
                     <option value="1">开启</option>
+                  </select>
+                </label>
+                <label>模拟买入价
+                  <select name="price_type">
+                    <option value="open">次交易日开盘价</option>
+                    <option value="close">次交易日收盘价</option>
                   </select>
                 </label>
                 <label>最低档位（评分）
@@ -1423,6 +1444,7 @@
               </div>
               <div class="actions">
                 <button class="button" type="submit">保存自动跟单配置</button>
+                <a class="button secondary" href="/desktop/paper_trading">查看模拟盘</a>
               </div>
               <p id="autoFollowStatus" class="item-meta" style="margin-top: 10px;"></p>
             </form>
@@ -1602,14 +1624,7 @@
           <button id="closeStockContextBtn" class="button secondary compact" type="button">关闭</button>
         </div>
         <div class="modal-body stock-context-body">
-          <nav class="stock-suite-groups" id="stockSuiteGroups" aria-label="分析分组">
-            <button type="button" data-suite-group="overview" aria-pressed="true">总览</button>
-            <button type="button" data-suite-group="trend" aria-pressed="false">趋势量价</button>
-            <button type="button" data-suite-group="capital" aria-pressed="false">资金筹码</button>
-            <button type="button" data-suite-group="fundamental" aria-pressed="false">基本面</button>
-            <button type="button" data-suite-group="research" aria-pressed="false">风险与验证</button>
-          </nav>
-          <nav class="stock-suite-tabs" role="tablist" id="stockSuiteTabs" aria-label="总览分析页签">
+          <nav class="stock-suite-tabs" role="tablist" id="stockSuiteTabs" aria-label="个股分析页签">
             <button data-suite-tab="quick"               class="suite-tab active" type="button">快速信息</button>
             <button data-suite-tab="overview"            class="suite-tab" type="button">综合总览</button>
             <button data-suite-tab="market_cycle"        class="suite-tab" type="button">市场周期</button>
@@ -1834,16 +1849,17 @@
     </div>
 
     <script src="/static/lumo_downloads.js?v={{ asset_v('lumo_downloads.js') }}"></script>
-    {% if assistant_enabled %}
     {% include 'agent_assistant_panel.html' %}
-    <script src="/static/lumo_agent_assistant.js?v={{ asset_v('lumo_agent_assistant.js') }}"></script>
-    {% endif %}
+    <script data-model-enabled="{{ '1' if assistant_enabled else '0' }}" src="/static/lumo_agent_assistant.js?v={{ asset_v('lumo_agent_assistant.js') }}"></script>
     <script src="/static/lumo_desktop_shell.js"></script>
     <script src="/static/provider_context_menu.js"></script>
     <script src="/static/lumo_open_external.js?v={{ asset_v('lumo_open_external.js') }}"></script>
     <script src="/static/lumo_opportunity_backtest.js?v={{ asset_v('lumo_opportunity_backtest.js') }}"></script>
     <script src="/static/lumo_price_chart.js?v={{ asset_v('lumo_price_chart.js') }}"></script>
     <script src="/static/lumo_desktop_kline.js?v={{ asset_v('lumo_desktop_kline.js') }}"></script>
+    {% if active_page == 'paper_trading' %}
+    <script src="/static/lumo_paper_follow.js?v={{ asset_v('lumo_paper_follow.js') }}"></script>
+    {% endif %}
     <script src="/static/lumo_desktop_app.js?v={{ asset_v('lumo_desktop_app.js') }}"></script>
     <script src="/static/lumo_scoring_audit.js?v={{ asset_v('lumo_scoring_audit.js') }}"></script>
     <script src="/static/lumo_stock_workspace.js?v={{ asset_v('lumo_stock_workspace.js') }}"></script>

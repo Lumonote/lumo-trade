@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 from datetime import datetime
@@ -32,12 +33,14 @@ def normalize_config(raw: dict | None) -> dict:
     raw = raw or {}
     cfg["enabled"] = str(raw.get("enabled", cfg["enabled"])).strip().lower() in ("1", "true", "yes", "on")
     try:
-        cfg["min_score"] = float(raw.get("min_score", cfg["min_score"]))
+        score = float(raw.get("min_score", cfg["min_score"]))
+        if math.isfinite(score) and 0 <= score <= 100:
+            cfg["min_score"] = score
     except (TypeError, ValueError):
         pass
     try:
         amount = float(raw.get("per_stock_amount", cfg["per_stock_amount"]))
-        if amount > 0:
+        if math.isfinite(amount) and amount > 0:
             cfg["per_stock_amount"] = amount
     except (TypeError, ValueError):
         pass
@@ -104,9 +107,50 @@ class PaperAutoFollowService:
         except Exception:  # noqa: BLE001 — 通知绝不阻断交易流程
             pass
 
+    def reset_account(self, initial_cash=None):
+        """重置时同步清理跟单台账，不再自动重放重置前的报告。"""
+        with self._lock:
+            account = self._paper.reset(initial_cash=initial_cash)
+            self._save_state({"entries": {}, "reset_at": self._now_fn().strftime("%Y%m%d_%H%M%S")})
+            return account
+
+    def status(self) -> dict:
+        """直接核对委托状态，撤单、拒单或盘中成交无需等到复盘才可见。"""
+        state = self._load_state()
+        entries = sorted(state["entries"].values(), key=lambda e: e["created_at"], reverse=True)
+        counts = {}
+        recent = []
+        for entry in entries:
+            stage = entry["status"]
+            note = entry.get("note", "")
+            if stage in ("open", "closing"):
+                selling = stage == "closing"
+                oid = entry.get("sell_order_id" if selling else "buy_order_id")
+                order = self._paper.get_order(oid) if oid else None
+                if not order:
+                    stage, note = "missing", "未找到对应委托"
+                elif order["status"] == "filled":
+                    stage = "closed" if selling else "holding"
+                    note = ""
+                    entry["sell_fill_date" if selling else "buy_fill_date"] = order["filled_at"][:10]
+                    if not selling:
+                        entry["filled_qty"] = order["filled_qty"]
+                elif order["status"] == "pending":
+                    stage = "closing" if selling else "pending"
+                    price = "收盘" if order["price_type"] == "close" else "开盘"
+                    note = (f"等待下一交易日{price}价" if order["created_date"] >= self._paper._trade_date()
+                            else f"等待有效{price}行情，系统将自动重试")
+                else:
+                    stage, note = order["status"], order.get("note") or ""
+            counts[stage] = counts.get(stage, 0) + 1
+            if len(recent) < 30:
+                recent.append({**entry, "status": stage, "note": note})
+        return {"config": self.config(), "last_report": state.get("last_report"),
+                "counts": counts, "entries": recent}
+
     # ----------------------------- 报告跟单 -----------------------------
 
-    def follow_report(self, report: dict, *, report_file: str | None = None) -> dict:
+    def follow_report(self, report: dict, *, report_file: str | None = None, only_new=False) -> dict:
         """机会报告解析结果(_parse_opportunity_report 输出)→ 对达档股票建仓。
 
         返回 {"enabled", "placed", "skipped", "orders": [...]}; 开关关闭时不下单。
@@ -118,23 +162,33 @@ class PaperAutoFollowService:
         filename = report_file or report.get("file") or ""
         report_date = _report_date_from_filename(filename) or self._now_fn().strftime("%Y-%m-%d")
         placed, skipped, orders = 0, 0, []
+        items = report.get("items") or []
+        qualified = 0
         with self._lock:
             state = self._load_state()
             entries = state["entries"]
-            for item in report.get("items") or []:
+            previous = state.get("last_report") or {}
+            stamp = re.search(r"_(\d{8}_\d{6})\.md$", filename)
+            if ((stamp and stamp.group(1) <= state.get("reset_at", "")) or
+                    (only_new and previous.get("file") == filename and previous.get("config") == cfg)):
+                return {"enabled": True, "placed": 0, "skipped": 0, "orders": []}
+            for item in items:
+                if not isinstance(item, dict) or item.get("degraded"):
+                    continue
                 code = str(item.get("code") or item.get("stock_code") or "").strip()
                 try:
-                    score = float(item.get("score") or 0.0)
+                    score = float(item.get("score", item.get("total_score")))
                 except (TypeError, ValueError):
-                    score = 0.0
-                if not re.fullmatch(r"\d{6}", code) or score < cfg["min_score"]:
                     continue
+                if not re.fullmatch(r"\d{6}", code) or not math.isfinite(score) or not cfg["min_score"] <= score <= 100:
+                    continue
+                qualified += 1
                 key = f"{report_date}:{code}"
                 if key in entries:   # 幂等:同一报告日期同一股票不重复下单
                     skipped += 1
                     continue
-                order = self._paper.place_order(
-                    code, "buy", cfg["price_type"],
+                order = self._paper.place_follow_order(
+                    key, code, "buy", cfg["price_type"],
                     amount=cfg["per_stock_amount"],
                     name=str(item.get("name") or item.get("stock_name") or ""),
                 )
@@ -152,26 +206,34 @@ class PaperAutoFollowService:
                     "buy_fill_date": None,
                     "filled_qty": None,
                     "hold_days": cfg["hold_days"],
+                    "price_type": cfg["price_type"],
                     "created_at": self._now_fn().strftime("%Y-%m-%d %H:%M:%S"),
                     "note": order.get("note") or "",
                 }
                 entries[key] = entry
-                if entry["status"] == "open":
+                if order.get("recovered"):
+                    skipped += 1
+                elif entry["status"] == "open":
                     placed += 1
                     orders.append({"code": code, "order_id": order.get("id"), "score": score})
+            state["last_report"] = {
+                "file": filename, "date": report_date, "total": len(items), "qualified": qualified,
+                "placed": placed, "skipped": skipped, "config": cfg,
+            }
             self._save_state(state)
         if placed:
+            price = "收盘" if cfg["price_type"] == "close" else "开盘"
             self._emit(
                 "auto_follow_buy",
-                f"自动跟单已建仓 {placed} 只",
-                f"报告 {report_date} 达档(≥{cfg['min_score']:.0f}分)股票已挂次日开盘价买单",
+                f"自动跟单已挂买单 {placed} 笔",
+                f"报告 {report_date} 达档(≥{cfg['min_score']:.0f}分)股票等待下一交易日{price}价撮合",
                 payload={"report_date": report_date, "orders": orders},
             )
         return {"enabled": True, "placed": placed, "skipped": skipped, "orders": orders}
 
     # ----------------------------- EOD 到期平仓 -----------------------------
 
-    def process_eod(self, date=None, *, ohlcv_loader=None) -> dict:
+    def process_eod(self, date=None, *, ohlcv_loader=None, check_expiry=True) -> dict:
         """EOD 钩子:同步买单成交状态 → 到期持仓挂次日开盘卖单 → 收尾已平仓单。
 
         即使开关已关闭,也继续管理既有在途仓位(只停新开仓,不弃既有持仓)。"""
@@ -182,7 +244,7 @@ class PaperAutoFollowService:
             for entry in state["entries"].values():
                 try:
                     before = entry.get("status")
-                    self._sync_entry(entry, date, ohlcv_loader)
+                    self._sync_entry(entry, date, ohlcv_loader, check_expiry)
                     after = entry.get("status")
                     if before != after:
                         synced += 1
@@ -195,33 +257,38 @@ class PaperAutoFollowService:
             self._save_state(state)
         return {"date": date, "exits_placed": exits_placed, "closed": closed, "changed": synced}
 
-    def _sync_entry(self, entry: dict, date: str, ohlcv_loader) -> None:
+    def _sync_entry(self, entry: dict, date: str, ohlcv_loader, check_expiry: bool) -> None:
         status = entry.get("status")
-        if status in ("closed", "rejected"):
+        if status in ("closed", "rejected", "cancelled"):
             return
         if status == "open":
             order = self._paper.get_order(entry.get("buy_order_id")) if entry.get("buy_order_id") else None
             if not order:
                 entry["status"] = "rejected"
                 return
-            if order.get("status") == "rejected":
-                entry["status"] = "rejected"
+            if order.get("status") in ("rejected", "cancelled"):
+                entry["status"] = order["status"]
                 entry["note"] = order.get("note") or "买单被拒"
                 return
             if order.get("status") != "filled":
                 return   # 仍在等开盘撮合
+            if not entry.get("buy_fill_date"):
+                self._emit("auto_follow_filled", f"模拟买入已成交 {entry.get('name') or entry['code']}",
+                           f"{order.get('filled_qty')} 股 · 成交价 {order.get('filled_price')} 元")
             entry["buy_fill_date"] = str(order.get("filled_at") or "")[:10] or None
+            entry["note"] = ""
             entry["filled_qty"] = int(order.get("filled_qty") or 0)
+            if not check_expiry:
+                return
             held = self._trading_days_held(entry["code"], entry["buy_fill_date"], date, ohlcv_loader)
             if held is not None and held >= int(entry.get("hold_days") or 0) and entry["filled_qty"] >= 100:
-                sell = self._paper.place_order(
-                    entry["code"], "sell", "open",
+                sell = self._paper.place_follow_order(
+                    entry["key"], entry["code"], "sell", "open",
                     qty=entry["filled_qty"], name=entry.get("name") or "",
                 )
                 entry["sell_order_id"] = sell.get("id")
                 if sell.get("status") == "rejected":
-                    # 持仓已被手动卖出等情形:无可平仓位,直接收尾
-                    entry["status"] = "closed"
+                    entry["status"] = "rejected"
                     entry["note"] = sell.get("note") or "卖单被拒"
                 else:
                     entry["status"] = "closing"
@@ -235,10 +302,11 @@ class PaperAutoFollowService:
         if status == "closing":
             sell = self._paper.get_order(entry.get("sell_order_id")) if entry.get("sell_order_id") else None
             if not sell:
-                entry["status"] = "closed"
+                entry["status"] = "missing"
+                entry["note"] = "未找到对应的卖出委托"
                 return
-            if sell.get("status") == "rejected":
-                entry["status"] = "closed"
+            if sell.get("status") in ("rejected", "cancelled"):
+                entry["status"] = sell["status"]
                 entry["note"] = sell.get("note") or "卖单被拒"
                 return
             if sell.get("status") == "filled":

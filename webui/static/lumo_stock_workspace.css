@@ -1,32 +1,4 @@
 /* Scoped to the stock workspace; use the desktop's existing design tokens. */
-.stock-suite-groups {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 14px 20px 10px;
-  background: var(--surface);
-}
-.stock-suite-groups button {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 8px 14px;
-  background: transparent;
-  color: var(--ink-2);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.stock-suite-groups button:hover { background: var(--surface-tint); }
-.stock-suite-groups button[aria-pressed="true"] {
-  background: var(--nav-active);
-  color: var(--blue-dark);
-  font-weight: 600;
-}
-.stock-context-body .stock-suite-tabs { background: var(--surface); padding-top: 0; }
-.stock-context-body .suite-tab[hidden] { display: none; }
-.stock-context-body .suite-tab.active::after { background: var(--blue); }
-.stock-suite-groups button:focus-visible,
 .stock-context-body .suite-tab:focus-visible,
 .suite-briefing button:focus-visible,
 .suite-summary-details > summary:focus-visible,
@@ -67,8 +39,6 @@
 .suite-summary-details { margin-bottom: 12px; }
 .suite-summary-details > summary { padding: 10px 4px; font-size: 13px; font-weight: 500; color: var(--blue-dark); cursor: pointer; }
 @media (max-width: 720px) {
-  .stock-suite-groups { padding: 12px 12px 8px; gap: 4px; }
-  .stock-suite-groups button { padding: 7px 10px; }
   .stock-context-body .stock-suite-tabs { padding-left: 12px; padding-right: 12px; }
   .suite-briefing-layout { grid-template-columns: 1fr; }
   .suite-briefing-conclusion { padding: 16px; }

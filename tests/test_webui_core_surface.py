@@ -69,6 +69,13 @@ def test_webui_core_exposes_required_surface(clean_webui_env):
         assert hasattr(module, name), f"webui.core missing attribute: {name}"
 
 
+def _desktop_script():
+    from pathlib import Path
+    webui = Path(__file__).resolve().parents[1] / "webui"
+    assert "/static/lumo_desktop_app.js" in (webui / "templates/desktop.html").read_text(encoding="utf-8")
+    return (webui / "static/lumo_desktop_app.js").read_text(encoding="utf-8")
+
+
 def test_desktop_html_has_panel_tab():
     """多空评审团 Tab 的按钮 / pane / 渲染函数都已接线。"""
     from pathlib import Path
@@ -78,32 +85,29 @@ def test_desktop_html_has_panel_tab():
     assert 'data-suite-tab="panel"' in html
     assert 'data-suite-pane="panel"' in html
     assert 'id="suitePanePanel"' in html
-    assert "function renderSuitePanel" in html
-    # 接入两处 dispatch + paneIdMap
-    assert html.count('renderSuitePanel(payload)') >= 2
-    assert 'panel: "suitePanePanel"' in html
+    script = _desktop_script()
+    assert "function renderSuitePanel" in script
+    # 分发入口与 paneIdMap 位于压缩后的桌面脚本中。
+    assert script.count("?renderSuitePanel(") >= 2
+    assert 'panel:"suitePanePanel"' in script
 
 
 def test_desktop_html_has_panel_overlay_wiring():
     """LLM 覆盖层的渲染函数 / 升档按钮 / 端点调用都已接线。"""
-    from pathlib import Path
-    repo_root = Path(__file__).resolve().parents[1]
-    html = (repo_root / "webui" / "templates" / "desktop.html").read_text(encoding="utf-8")
-    assert "function renderPanelOverlay" in html
-    assert "function triggerPanelOverlay" in html
-    assert "/panel-overlay" in html
-    assert "analysis_overlay" in html
+    script = _desktop_script()
+    assert "function renderPanelOverlay" in script
+    assert "function triggerPanelOverlay" in script
+    assert "/panel-overlay" in script
+    assert "analysis_overlay" in script
 
 
 def test_desktop_html_has_quality_gate_wiring():
     """P0-B：质量门红条 + 黄旗渲染分支已接线。"""
-    from pathlib import Path
-    repo_root = Path(__file__).resolve().parents[1]
-    html = (repo_root / "webui" / "templates" / "desktop.html").read_text(encoding="utf-8")
-    assert "bbp-overlay-redbar" in html          # 红条
-    assert "ov.quality" in html                  # 读 quality 字段
-    assert "未通过质量门" in html                  # 红条文案
-    assert "bbp-overlay-flag" in html            # 黄旗
+    script = _desktop_script().split("function renderPanelOverlay", 1)[1].split("function triggerPanelOverlay", 1)[0]
+    assert "bbp-overlay-redbar" in script
+    assert ".quality" in script
+    assert "未通过质量门" in script
+    assert "bbp-overlay-flag" in script
 
 
 def test_desktop_html_has_market_cloud_sidebar_menu():

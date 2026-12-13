@@ -1,35 +1,18 @@
-/* 个股工作台：分组导航与总览速读，复用原有分析与页签渲染。 */
+/* 个股工作台：平级页签与总览速读，复用原有分析与页签渲染。 */
 (() => {
   "use strict";
-  const groups = {
-    overview: ["quick", "overview"],
-    trend: ["market_cycle", "volume_price_game", "limit_up_screening", "quant_behavior"],
-    capital: ["main_force_phase", "chip_structure", "main_force_deep", "capital_rankings", "chip_radar", "institutional_holdings"],
-    fundamental: ["performance", "financials", "related_news"],
-    research: ["probability", "risk_control", "quant_matrix", "panel", "ai_interpretation", "pattern_backtest"],
-  };
-  const remembered = new Map();
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const finite = value => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
   const validScore = item => item && finite(item.score) && !["unavailable", "missing"].includes(item.data_status) && !/未知|不足|暂无/.test(item.label || "");
-  const groupFor = tab => Object.keys(groups).find(group => groups[group].includes(tab));
   const tabButton = tab => document.querySelector(`#stockSuiteTabs [data-suite-tab="${tab}"]`);
 
   function sync(tab = "quick") {
-    const group = groupFor(tab);
-    if (!group) return;
-    remembered.set(group, tab);
+    if (!tabButton(tab)) return;
     const bar = document.getElementById("stockSuiteTabs");
     if (!bar) return;
-    document.querySelectorAll("#stockSuiteGroups button").forEach(button => {
-      const active = button.dataset.suiteGroup === group;
-      button.setAttribute("aria-pressed", String(active));
-      if (active) bar.setAttribute("aria-label", `${button.textContent}分析页签`);
-    });
     bar.querySelectorAll("[data-suite-tab]").forEach(button => {
       const key = button.dataset.suiteTab;
       const active = key === tab;
-      button.hidden = groupFor(key) !== group;
       button.id = `stockSuiteTab-${key}`;
       button.setAttribute("role", "tab");
       button.setAttribute("aria-selected", String(active));
@@ -54,19 +37,13 @@
 
   function init() {
     const bar = document.getElementById("stockSuiteTabs");
-    const nav = document.getElementById("stockSuiteGroups");
     const modal = document.getElementById("stockContextModal");
-    if (!bar || !nav || !modal || bar.dataset.workspaceBound === "1") return;
+    if (!bar || !modal || bar.dataset.workspaceBound === "1") return;
     bar.dataset.workspaceBound = "1";
-    // Capture also catches existing programmatic .click() jumps into hidden groups.
     bar.addEventListener("click", event => {
       const button = event.target.closest("[data-suite-tab]");
       if (button && !button.disabled) sync(button.dataset.suiteTab);
     }, true);
-    nav.addEventListener("click", event => {
-      const button = event.target.closest("[data-suite-group]");
-      if (button) jump(remembered.get(button.dataset.suiteGroup) || groups[button.dataset.suiteGroup][0]);
-    });
     bar.addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       const buttons = [...bar.querySelectorAll("[data-suite-tab]")].filter(button => !button.hidden && !button.disabled);

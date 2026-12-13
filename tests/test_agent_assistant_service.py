@@ -346,6 +346,39 @@ def test_desktop_stock_modal_is_limited_to_selected_stock(monkeypatch, tmp_path)
     assert '"market-overview-query"' not in prompts[0]
 
 
+def test_active_pane_can_be_summarized_without_unrelated_query(monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    prompts = []
+
+    def fake_llm(prompt, _model):
+        prompts.append(prompt)
+        return (True, '{"calls":[]}') if len(prompts) == 1 else (True, "本页显示风险样本。")
+
+    monkeypatch.setattr(assistant, "_call_llm", fake_llm)
+    result, status = assistant.query_assistant({
+        "scope": "page", "page": "paper_trading", "area": "stock_context",
+        "filters": {"code": "600519", "section": "risk_control"},
+        "question": "结合当前页面解读", "display": "本页显示风险样本",
+    })
+    assert status == 200 and result["summary_available"]
+    assert result["evidence"][0]["label"] == "当前页面可见指标"
+    assert "风险样本" in prompts[1] and "risk_control" in prompts[1]
+
+
+def test_stock_pane_rejects_model_switching_codes(monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")
+    monkeypatch.setattr(assistant, "_enabled_models", lambda: ["provider/model"])
+    monkeypatch.setattr(assistant, "_call_llm", lambda *_: (True, json.dumps({"calls": [{
+        "skill": "stock-research-query", "function": "financial_statements", "arguments": {"code": "000001"},
+    }]})))
+    result, status = assistant.query_assistant({
+        "scope": "page", "page": "features", "area": "stock_context",
+        "filters": {"code": "600519"}, "question": "查看这只股票的财报",
+    })
+    assert status == 422 and "股票不一致" in result["error"]
+
+
 def test_unknown_area_keeps_existing_page_allowlist(monkeypatch, tmp_path):
     prompts = []
     monkeypatch.setattr(assistant, "_database_path", lambda: tmp_path / "unused.sqlite")

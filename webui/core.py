@@ -4046,6 +4046,28 @@ def _get_job_snapshot(job_id=None):
     return [_reconcile_completed_opportunity_job(job) for job in (snapshot or [])]
 
 
+def follow_opportunity_report(path=None):
+    """任务完成直接触发。重启、外部挖掘或刚开启跟单时，只补扫当天最新的 Top 榜。"""
+    if not AUTO_FOLLOW_SERVICE.config()["enabled"]:
+        return None
+    if path is None:
+        prefix = PAPER_TRADING_SERVICE._trade_date().replace("-", "")
+        path = next((p for p in _latest_primary_opportunity_reports(limit=20)
+                     if p.name.startswith(f"opportunity_top10_{prefix}_")), None)
+    if not path or not path.is_file():
+        return None
+    # 榜单展示前 20 名，信号文件还包含未展示的尾部候选，不能扩大下单范围。
+    try:
+        rows = json.loads(path.with_suffix(".signals.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rows = None
+    if not isinstance(rows, list) or not rows:
+        rows = _parse_opportunity_report(path)["items"]
+    if not rows:
+        return None
+    return AUTO_FOLLOW_SERVICE.follow_report({"items": rows[:20]}, report_file=path.name, only_new=True)
+
+
 def _run_opportunity_job(job_id, params):
     _update_job(job_id, status='running', started_at=datetime.datetime.now().isoformat())
     run_started_ts = time.time()
@@ -4130,14 +4152,11 @@ def _run_opportunity_job(job_id, params):
             pass
         try:
             if top_report_path:
-                follow = AUTO_FOLLOW_SERVICE.follow_report(
-                    _parse_opportunity_report(top_report_path),
-                    report_file=top_report_path.name,
-                )
-                if follow.get('enabled'):
+                follow = follow_opportunity_report(top_report_path)
+                if follow:
                     _append_job_log(
                         job_id,
-                        f"自动跟单: 新建 {follow['placed']} 笔次日开盘买单(幂等跳过 {follow['skipped']})",
+                        f"自动跟单: 新建 {follow['placed']} 笔模拟买单(重复跳过 {follow['skipped']})",
                     )
         except Exception as exc:  # noqa: BLE001
             _append_job_log(job_id, f'自动跟单失败(不影响挖掘结果): {exc}')
@@ -4442,21 +4461,35 @@ def _paper_eod_market_env():
     return None
 
 
+def run_paper_matching():
+    """只撮合到期委托，不提前生成复盘或计入当日持有天数。"""
+    loader = PAPER_TRADING_SERVICE.matching_loader(STOCK_KLINE_SERVICE.history)
+    result = PAPER_TRADING_SERVICE.settle(ohlcv_loader=loader)
+    if result["filled_count"] or result["rejected_count"]:
+        AUTO_FOLLOW_SERVICE.process_eod(result["as_of"], ohlcv_loader=loader, check_expiry=False)
+    return result
+
+
 def run_paper_eod(date=None):
     """执行一次模拟盘 EOD(撮合补算 + 盯市 + 当日复盘 markdown)。
 
     供守护线程与 /api/paper/settle 复用;返回 PaperTradingService.run_eod(...) 结果。
     复盘完成后联动:① 自动跟单到期检查(持有 N 个交易日后挂次日开盘卖单);
     ② 当日有持仓/成交时把「复盘完成 + 盈亏/胜率摘要」写入应用内通知事件。"""
+    current = not date or str(date) == PAPER_TRADING_SERVICE._trade_date()
+    loader = PAPER_TRADING_SERVICE.matching_loader(STOCK_KLINE_SERVICE.history) if current else None
     result = PAPER_TRADING_SERVICE.run_eod(
-        date=date,
-        market_env_text=_paper_eod_market_env() if not date or str(date) == PAPER_TRADING_SERVICE._trade_date() else None,
+        date=date, ohlcv_loader=loader,
+        market_env_text=_paper_eod_market_env() if current else None,
         results_dir=str(RESULTS_DIR),
     )
     if result.get('historical'):
         return result
     try:
-        result['auto_follow'] = AUTO_FOLLOW_SERVICE.process_eod(result.get('date'))
+        result['auto_follow'] = AUTO_FOLLOW_SERVICE.process_eod(
+            result.get('date'), ohlcv_loader=loader,
+            check_expiry=PAPER_TRADING_SERVICE._now().time() >= datetime.time(15),
+        )
     except Exception as exc:  # noqa: BLE001 — 跟单收尾失败不影响复盘本身
         logger.warning(f"自动跟单 EOD 处理失败: {exc}")
     if result.get('activity'):
@@ -4479,18 +4512,32 @@ def run_paper_eod(date=None):
 def _paper_eod_loop(after_close, interval):
     global _paper_eod_last_date
     time.sleep(25)  # 冷启动让位:别和首屏请求抢
+    initial = True
     while True:
+        now = datetime.datetime.now()
+        today = now.date()
+        session = today.weekday() < 5 and datetime.time(9, 30) <= now.time() < after_close
         try:
-            now = datetime.datetime.now()
-            today = now.date()
+            follow_opportunity_report()
+        except Exception as exc:
+            logger.warning("自动跟单补扫失败: %s", exc)
+        try:
             if today.weekday() < 5 and now.time() >= after_close and _paper_eod_last_date != today:
                 result = run_paper_eod(today.isoformat())
                 _paper_eod_last_date = today  # 当天只跑一次(run_eod 本身对复盘文件也幂等)
                 if result.get('generated'):
                     print(f"[paper-eod] 已生成当日复盘 {result.get('review_path')}")
+            elif initial or session or (today.weekday() < 5 and now.time() >= after_close):
+                run_paper_matching()
         except Exception as exc:  # noqa: BLE001 — 守护线程绝不能因偶发错误退出
             print(f"[paper-eod] 调度循环异常: {exc}")
-        time.sleep(interval)
+        initial = False
+        # 盘中每分钟检查，开盘前不因默认 30 分钟间隔错过开盘。
+        opening = datetime.datetime.combine(today, datetime.time(9, 30))
+        delay = 60 if session else interval
+        if today.weekday() < 5 and now < opening:
+            delay = min(delay, (opening - now).total_seconds())
+        time.sleep(delay)
 
 
 def start_paper_eod():
