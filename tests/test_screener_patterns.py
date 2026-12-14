@@ -86,6 +86,22 @@ def test_missing_required_price_data_fails_closed(key, field, value):
     assert not _match(bars, key)[0]
 
 
+@pytest.mark.parametrize("price", [1.04, 1.62, 1.83, 3.01])
+def test_decimal_flat_prices_do_not_create_ma_separation(price):
+    features = sc.tech_features(_bars([price] * 65))
+    assert features["above_ma20"] and features["prev_above_ma20"]
+    assert not features["ma_convergence"] and not features["ma_bull"]
+    assert not features["ma_golden_5_10"]
+    assert all(features["_preset_values"][key] == price for key in ("ma5", "ma10", "ma20", "ma60"))
+
+
+def test_sub_cent_ma_differences_are_not_display_rounded():
+    features = sc.tech_features(_bars([10.] * 64 + [10.01]))
+    assert features["ma5"] == features["ma60"] == 10.0
+    assert features["ma_golden_5_10"] and features["ma_bull"]
+    assert sc.preset_pass(features, {"labels": ["ma_bull_align"]})[0]
+
+
 def test_box_requires_real_range_and_volume_strictly_above_baseline():
     bars = _sample("box_breakout")
     bars[-1]["volume"] = 2000

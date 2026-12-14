@@ -13,7 +13,7 @@
  */
 (function () {
   'use strict';
-  if (document.body.dataset.page !== 'screener') return;
+  if (!['screener', 'portfolio'].includes(document.body.dataset.page)) return;
 
   var $ = function (id) { return document.getElementById(id); };
   if (!$('scrRunBtn') || typeof window.fetchJson !== 'function') return;
@@ -307,6 +307,10 @@
     return !!state.payload && (state.payload.applied || []).indexOf('bull') >= 0;
   }
   function columns() {
+    if (state.payload && state.payload.researchColumns) {
+      var extra = bullApplied() ? BULL_COLUMNS : [];
+      return COLUMNS.slice(0, 4).concat(state.payload.researchColumns, extra, COLUMNS.slice(4));
+    }
     if (!bullApplied()) return COLUMNS;
     var at = COLUMNS.findIndex(function (col) { return col.key === 'ret60'; }) + 1;
     return COLUMNS.slice(0, at).concat(BULL_COLUMNS, COLUMNS.slice(at));
@@ -485,6 +489,10 @@
   }
 
   async function run() {
+    if ($('scrResearch')) {
+      if (window.lumoResearchRun) return window.lumoResearchRun();
+      return renderError('正在准备投资组合，请稍后重试。');
+    }
     // 牛股挖掘点选会连续触发:上一轮还没回来就只记一笔,结束后按最新条件补跑一次
     if (state.running) { state.rerun = true; return; }
     if (!validateInputs()) return;
@@ -615,6 +623,20 @@
     });
     var runBtn = $('scrRunBtn');
     if (runBtn) runBtn.addEventListener('click', run);
+    var transfer = $('scrToPortfolio');
+    if (transfer) transfer.addEventListener('click', function () {
+      if (!validateInputs()) return;
+      var conditions = buildPayload();
+      delete conditions.sort;
+      delete conditions.limit;
+      delete conditions.refresh_features;
+      try {
+        sessionStorage.setItem('lumo.portfolio.fromScreener', JSON.stringify(conditions));
+        window.location.assign('/desktop/portfolio?from=screener');
+      } catch (err) {
+        renderError('无法暂存当前条件，请检查本地存储权限。');
+      }
+    });
     var resetBtn = $('scrResetBtn');
     if (resetBtn) resetBtn.addEventListener('click', resetAll);
     var exportBtn = $('scrExportCsv');
@@ -693,6 +715,25 @@
   initBull();
   bind();
   updateAppliedHint();
+  if ($('scrResearch')) {
+    // 增强模块沿用原控件的参数组装、校验、结果表格和自选操作。
+    window.lumoScreenerControls = {
+      buildPayload: buildPayload, reset: resetAll, hint: updateAppliedHint, validate: validateInputs,
+      esc: esc, render: render, error: renderError,
+      clear: function (message) {
+        state.payload = null;
+        $('scrResultMeta').textContent = '--';
+        $('scrNotes').textContent = '';
+        $('scrResultTable').textContent = message;
+      },
+      show: function (payload) {
+        state.payload = payload;
+        state.page = 1;
+        state.sortKey = '';
+        render();
+      }
+    };
+  }
   // 稍等压缩包内那条 meta 请求先落地,再覆盖成带缓存规模的版本
   setTimeout(loadMeta, 600);
 

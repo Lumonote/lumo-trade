@@ -1,0 +1,78 @@
+<section class="panel sr-panel" id="scrResearch" aria-label="投资组合与历史胜率">
+  <div class="panel-header">
+    <h2 class="panel-title">我的组合</h2>
+    <div class="panel-header-actions">
+      <span id="srState" class="panel-meta" role="status">正在读取组合…</span>
+      <button type="button" class="button secondary compact" id="srUpdate" hidden>更新组合</button>
+      <button type="button" class="button secondary compact" id="srSave">另存为</button>
+      <button type="button" class="button secondary compact" id="srManage">管理组合</button>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div class="sr-switch" id="srPlans" aria-label="切换并选股"></div>
+    <div class="sr-edit">
+      <div id="srLegs" class="sr-switch" aria-label="选择要编辑的子策略"></div>
+      <label id="srWeightRow" hidden>A 权重 <input id="srWeight" value="50" type="number" min="1" max="99" step="1" required>%</label>
+      <label id="srAddRow" hidden>添加策略 <select id="srAddLeg" aria-label="添加第二个策略"></select></label>
+      <button type="button" class="button compact secondary" id="srSolo">仅保留当前策略</button>
+    </div>
+    <div class="sr-edit sr-fields">
+      <label id="srLegNameRow" hidden>策略名称 <input type="text" id="srLegName" maxlength="40" autocomplete="off"></label>
+      <label>板块条件 <select id="srSector">
+        <option value="">不限板块</option><option value="hot">上涨热点前 10</option>
+        <option value="hot_net">上涨热点前 10 且板块净流入</option><option value="peers">同行涨幅前 20% 且上涨净流入</option>
+      </select></label>
+      <label>持有 <select id="srHold">{% for n in (2,3,5,10) %}<option value="{{ n }}">{{ n }} 日</option>{% endfor %}</select></label>
+      <button type="button" class="sr-link" id="srEditConditions">编辑选股条件 ↓</button>
+    </div>
+    <div class="sr-rule" id="srRule"></div>
+    <div class="sr-toolbar">
+      <strong>历史胜率</strong>
+      <div id="srRanges" class="sr-switch">
+        <button type="button" data-months="1">近 1 月</button><button type="button" data-months="3" aria-pressed="true">近 3 月</button>
+        <button type="button" data-months="6">近半年</button><button type="button" data-months="12">近 1 年</button>
+        <button type="button" data-months="0">自定义</button>
+      </div>
+      <div id="srCustom" hidden><input type="date" aria-label="起始日期" id="srStart"> 至 <input type="date" aria-label="结束日期" id="srEnd"></div>
+      <button type="button" class="button secondary compact" id="srRestore" hidden>上次回测</button>
+      <button type="button" class="button secondary compact" id="srSelect">组合选股</button>
+      <button type="button" class="button compact" id="srCalculate">计算胜率</button>
+    </div>
+    <div class="sr-params">
+      <label>本金 <input type="number" id="srCapital" min="1" step="1" value="100000" required> 元</label>
+      <label>往返成本 <input type="number" id="srCost" min="0" max="10" step="0.01" value="0.20" required>%</label>
+      <label><input type="checkbox" id="srFill"> 按需补齐历史</label>
+      <span>全市场 · 次日收盘买入 · 到期收盘卖出</span>
+    </div>
+    <div id="srBusy" hidden><progress max="100" value="0" id="srProgress"></progress><span id="srMessage" role="status"></span>
+      <button type="button" id="srCancel" class="button secondary compact">取消</button></div>
+    <p id="srError" role="alert" hidden></p>
+    <section id="srReport" hidden aria-label="历史回测报告">
+      <div class="sr-kpis" id="srStats"></div>
+      <div class="sr-caption" id="srScope"></div>
+      <div class="sr-switch" id="srTabs">
+        <button type="button" data-view="chart">收益曲线</button><button type="button" data-view="months">月度表现</button>
+        <button type="button" data-view="periods">持有周期对比</button><button type="button" data-view="trades">交易明细</button>
+        <select id="srTradeLeg" aria-label="按策略筛选交易" hidden></select>
+      </div>
+      <div id="srContent"></div>
+      <div id="srStability"></div>
+      <details><summary>数据覆盖与计算说明</summary><div id="srNotes"></div>
+        <p>胜率按扣费后盈利笔数除以已平仓笔数计算。买入后的第 N 个交易日收盘退出，涨停或缺价不买，跌停或停牌顺延。期末不足持有期不开仓。子策略每日最多投入自身前日净值的 1/(N+1)，同日等额，卖出资金次日可用。允许按比例分配，不模拟整手、最低佣金与滑点。</p>
+        <p>优先采用归档限价，缺失时按板块及风险标记估算。同行强度剔除本股。月度与分段胜率按平仓日统计。样本门槛为至少 100 笔、50 只、20 个信号日，最大单日占比不超过 20%。历史表现不代表未来收益。</p>
+      </details>
+    </section>
+  </div>
+  <dialog id="srDialog" aria-labelledby="srDialogTitle">
+    <h3 id="srDialogTitle">管理组合</h3>
+    <div id="srManager"></div>
+    <label>组合名称 <input type="text" id="srName" maxlength="40" autocomplete="off"></label>
+    <p id="srFeedback" role="alert"></p>
+    <div class="sr-toolbar">
+      <button type="button" id="srClose" class="button secondary compact">关闭</button>
+      <button type="button" id="srDelete" class="button secondary compact">删除</button>
+      <button type="button" id="srCopy" class="button secondary compact">保存副本</button>
+      <button type="button" id="srConfirm" class="button compact">保存</button>
+    </div>
+  </dialog>
+</section>

@@ -27,6 +27,11 @@ def _number(value):
         return None
 
 
+def close_mean(values):
+    """均线比较统一消除浮点尾差，不按展示的两位小数判定。"""
+    return round(math.fsum(values) / len(values), 12)
+
+
 def pattern_features(bars):
     """返回六个布尔值与命中依据；所需历史或原始字段不足时不命中。
 
@@ -60,7 +65,7 @@ def pattern_features(bars):
     def ma(period, index=None):
         index = size - 1 if index is None else index
         start = index - period + 1
-        return sum(closes[start:index + 1]) / period if valid(closes, start, index + 1) else None
+        return close_mean(closes[start:index + 1]) if valid(closes, start, index + 1) else None
 
     def cross(short, long, index, up=True):
         before_s, before_l, now_s, now_l = ma(short, index - 1), ma(long, index - 1), ma(short, index), ma(long, index)

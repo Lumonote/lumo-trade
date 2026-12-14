@@ -370,16 +370,21 @@ def _fetch_tencent_quotes(codes: List[str], batch: int = 80,
 
 def _enrich_snapshot(snapshot_rows: List[Dict[str, Any]],
                      quotes: Optional[Dict[str, Dict[str, Any]]] = None,
-                     industry_map: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+                     industry_map: Optional[Dict[str, str]] = None,
+                     *, trade_key: str = "") -> List[Dict[str, Any]]:
     """实时报价覆盖快照行 + 行业映射补空(纯函数,就地修改并返回)。
 
     - 报价字段(价/涨跌/量比/换手/振幅)比 clist/资金流兜底都新 → 非 None 直接覆盖;
     - quotes 里有而快照没有的代码追加为新行(异动股不在兜底前列时仍有完整报价);
     - industry 仅在为空时用映射补,不覆盖 clist 自带行业。
+    - 指定榜单交易日时，逐项核对报价和资金日期，避免新报价带入旧主力金额。
     """
     rows = list(snapshot_rows or [])
     by_code = {str(r.get("code")): r for r in rows}
     for code, quote in (quotes or {}).items():
+        quote_day = _norm_date_key(str(quote.get("quote_at") or "")[:10])
+        if trade_key and quote_day and quote_day != trade_key:
+            continue
         row = by_code.get(code)
         if row is None:
             row = {"code": code, "name": "", "price": None, "change_pct": None,
@@ -390,6 +395,16 @@ def _enrich_snapshot(snapshot_rows: List[Dict[str, Any]],
         for key, value in quote.items():
             if value is not None:
                 row[key] = value
+        if quote.get("price") is not None:
+            row["price_date"] = _iso(quote_day) if quote_day else None
+            if quote.get("change_pct") is None:
+                row["change_pct"] = None
+    if trade_key:
+        for row in rows:
+            if _norm_date_key(row.get("flow_date")) != trade_key:
+                row["main_net_inflow"] = None
+            if row.get("price_date") and _norm_date_key(row["price_date"]) != trade_key:
+                row["price"] = row["change_pct"] = None
     if industry_map:
         for row in rows:
             if not row.get("industry"):
@@ -1716,8 +1731,9 @@ def overview(force: bool = False,
     quotes = (fetch_quotes(quote_codes) if fetch_quotes
               else ({} if injected
                     else _with_deadline(20, _fetch_tencent_quotes, quote_codes) or {}))
+    trade_key = _current_trade_date_key()
     snapshot_rows = _enrich_snapshot(snapshot_rows, quotes,
-                                     {} if injected else _industry_map())
+                                     {} if injected else _industry_map(), trade_key=trade_key)
     items = _build_stock_items(changes_agg, snapshot_rows, quant_seats)  # 全量评分
     stocks = items  # 全量返回,前端分页展示
     smashed = _smashed_rows(items)
@@ -1733,7 +1749,6 @@ def overview(force: bool = False,
     collective = [s["industry"] for s in sectors if s.get("collective") == "集体砸盘"][:3]
     if collective:
         market_prediction += f";{'、'.join(collective)} 疑似遭程序化集中抛售,相关板块防御为先"
-    trade_key = _current_trade_date_key()
     payload = {
         "updated_at": now_iso, "live": True, "fallback_date": None,
         "snapshot_date": _iso(trade_key),

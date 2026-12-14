@@ -21,8 +21,8 @@ def test_screener_controls_and_request_contract():
     script = r'''
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const template = fs.readFileSync('webui/templates/desktop.html', 'utf8');
-const start = template.indexOf("{% if active_page == 'screener' %}");
-const markup = template.slice(start, template.indexOf('{% endif %}', start));
+const start = template.indexOf('<section class="screener-layout">');
+const markup = template.slice(start, template.indexOf('</section>', start));
 const elements = {}, chips = [], bulls = [], boards = [], labels = [], requests = [], timers = [];
 function attrs(text) {
   return Object.fromEntries([...text.matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));

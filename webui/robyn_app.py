@@ -1858,6 +1858,18 @@ def quant_radar_accumulation(request: Request) -> Response:
         window=window, date=date, force=force, no_quant=no_quant))
 
 
+@_native_post("/api/screener/research")
+def screener_research(request: Request) -> Response:
+    from webui.services.screener_research_service import dispatch
+
+    try:
+        return _json_response({"ok": True, **dispatch(_request_json(request))})
+    except (ValueError, TypeError, OverflowError) as exc:
+        return _json_response({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception:
+        return _json_response({"ok": False, "error": "组合存储暂不可用，请重试"}, status_code=503)
+
+
 @_native_get("/api/screener/meta")
 def screener_meta(request: Request) -> Response:
     """条件选股:各维度数据新鲜度(日期+覆盖数),供页面顶部提示条件可用性。"""

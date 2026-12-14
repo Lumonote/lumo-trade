@@ -1,0 +1,90 @@
+/* 投资组合与历史回测 */
+.sr-panel { min-width: 0; font-variant-numeric: tabular-nums; }
+.sr-panel [hidden] { display: none !important; }
+.sr-panel .panel-header, .sr-panel .panel-header-actions { flex-wrap: wrap; gap: 8px; }
+.sr-panel .panel-body { padding-top: 12px; }
+.sr-panel .panel-body, #srDialog { font-size: 13px; color: var(--ink-2); }
+.sr-switch, .sr-toolbar, .sr-edit, .sr-params, #srBusy, .sr-legend, .sr-pages {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.sr-switch { gap: 4px; }
+.sr-switch button, .sr-win {
+  border: 1px solid transparent; border-radius: 6px; padding: 5px 9px;
+  color: var(--ink-2); line-height: 1.45; background: transparent; font: inherit;
+  cursor: pointer; max-width: 100%; overflow-wrap: anywhere;
+}
+.sr-switch button:hover, .sr-win:hover { color: var(--blue-dark); background: var(--surface-tint); }
+.sr-switch button[aria-pressed=true] { color: var(--blue-dark); border-color: #c8ddfb; background: var(--nav-active); font-weight: 650; }
+#srPlans { gap: 7px; }
+#srPlans button { border: 1px solid var(--line); padding: 7px 14px; border-radius: 8px; font-weight: 540; }
+#srPlans button[aria-pressed=true] { color: white; border-color: var(--blue); background: var(--blue); }
+#srPlans button:last-child { border-style: dashed; }
+.sr-edit { gap: 10px 16px; margin: 12px 0 7px; }
+.sr-fields { margin-top: 8px; }
+.sr-panel #srLegName { width: 145px; }
+.sr-link { border: none; background: transparent; color: var(--blue-dark); cursor: pointer; padding: 5px; font: inherit; }
+.sr-link:hover { text-decoration: underline; }
+#srTradeLeg { margin-left:auto; }
+#scrConditionsTitle { overflow-wrap:anywhere; }
+.sr-edit label, .sr-params label, #srDialog label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; max-width: 100%; }
+.sr-panel input:not([type=checkbox]), .sr-panel select {
+  width: auto; min-height: 30px; height: 30px; font: inherit; padding: 3px 7px; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--ink); border-radius: 6px; min-width: 0; max-width: 100%;
+}
+.sr-panel input[type=checkbox] { min-height: 0; width: 14px; height: 14px; margin: 0; }
+#srCustom { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#srWeightRow #srWeight { width: 66px; }
+#srReport { min-width: 0; }
+#srCost { width: 70px; }
+#srCapital { width: 100px; }
+#srLegs { background: var(--surface-soft); padding: 3px; border-radius: 7px; }
+#srLegs:empty { display: none; }
+.sr-rule { color: var(--teal); line-height: 1.6; font-size: 12px; overflow-wrap: anywhere; }
+.sr-toolbar { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.sr-toolbar strong { margin-right: 6px; font-size: 14px; color: var(--ink); }
+#srRanges { margin-right: auto; }
+.sr-params { margin-top: 8px; gap: 8px 16px; color: var(--muted); font-size:12px; }
+.sr-params span { margin-left: auto; }
+#srBusy { margin-top: 14px; background: var(--surface-tint); padding: 8px 12px; border-radius: 8px; }
+#srProgress { width: min(28%,240px); height: 9px; accent-color: var(--blue); }
+#srCancel { margin-left: auto; }
+#srError, #srFeedback { color: var(--red); overflow-wrap:anywhere; }
+.sr-kpis { margin: 14px 0 8px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; }
+.sr-kpis div { padding: 12px 15px; color: var(--muted); font-size: 12px; min-width: 0; }
+.sr-kpis div + div { border-left: 1px solid var(--line); }
+.sr-kpis b { display: block; margin-top: 3px; color: var(--ink); font-size: clamp(18px,1.6vw,26px); letter-spacing: -.03em; }
+.sr-kpis div:first-child b { color: var(--blue-dark); }
+.sr-panel .sr-pos { color: var(--red); }
+.sr-panel .sr-neg { color: var(--green); }
+.sr-caption, #srStability, .sr-panel details, .sr-legend { color: var(--muted); line-height: 1.75; font-size: 12px; }
+.sr-panel summary { cursor: pointer; color: var(--blue-dark); }
+#srTabs { margin: 10px 0; }
+#srContent { min-height: 70px; margin-bottom: 10px; }
+#srContent svg { display: block; width:100%; height: auto; color:var(--muted); touch-action: pan-y; }
+.sr-legend { gap: 14px; }
+.sr-legend i { display:inline-block; width: 16px; height: 3px; margin: 0 5px 3px 0; }
+.sr-legend output { margin-left: auto; color: var(--ink); }
+.sr-grid { overflow: auto; max-height: 365px; border-radius: 8px; border:1px solid var(--line); }
+.sr-grid table { width:100%; font-size:12px; border-spacing:0; white-space:nowrap; text-align:right; }
+.sr-grid th, .sr-grid td { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.sr-grid th { position:sticky; top:0; background:var(--surface-tint); color:var(--ink-2); }
+.sr-grid td:first-child, .sr-grid th:first-child { text-align:left; }
+.sr-grid td.sr-evidence { max-width:320px; min-width:190px; text-align:left; white-space:normal; }
+.sr-grid tr:hover { background:var(--surface-soft); }
+.sr-pages { margin-top: 7px; justify-content: flex-end; }
+.sr-win { color: var(--blue-dark); text-decoration: underline; }
+#srDialog { width:min(430px,90vw); padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--surface); box-shadow:var(--shadow-md); }
+#srDialog::backdrop { background:rgba(20,34,52,.32); }
+#srDialog h3 { margin: 0 0 18px; }
+#srDialog label { width:100%; margin:6px 0; }
+#srDialog input, #srDialog select { flex: 1; }
+#srClose { margin-right:auto; }
+#srDelete { color:var(--red); }
+@media (max-width: 1180px) {
+  .screener-layout > .panel { scroll-margin-top: 196px; }
+}
+@media (max-width: 1150px) {
+  .sr-edit { gap:8px; } #srPlans button { padding:6px 10px; }
+  .sr-params span { margin-left:0; } .sr-kpis div { padding:10px; }
+}
+@media (max-width: 760px) { .sr-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }

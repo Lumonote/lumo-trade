@@ -97,6 +97,24 @@ def test_build_flow_map_streak_and_units():
     assert m["600000"]["date"] == "2026-07-16"
 
 
+def test_flow_streak_requires_distinct_consecutive_market_days_and_fresh_rows():
+    rows = _flow_rows()
+    rows.extend([{**rows[0], "ts_code": "000002.SZ"},
+                 {**rows[0], "ts_code": "000003.SZ"},
+                 {**rows[2], "ts_code": "000003.SZ"}, dict(rows[2])])
+    flows = sc.build_flow_map(rows)
+    assert flows["600000"]["streak"] == 3
+    assert flows["000003"]["streak"] == 1
+    assert "000002" not in flows
+
+
+def test_bse_920_uses_its_own_board_and_limit_threshold():
+    market = [{"ts_code": "920309.BJ", "name": "样本", "price": 11, "change_pct": 10}]
+    result = _screen({"market": {"boards": ["bse"], "exclude_limit_up": True}}, market_rows_fn=lambda: market)
+    assert result["total_matched"] == 1
+    assert sc.tech_features(_price_bars([10.] * 20 + [11.]), "920309")["limit_up_20"] == 0
+
+
 def test_build_dragon_map_converts_yuan_to_wan():
     m = sc.build_dragon_map([{"ts_code": "300005.SZ", "net_amount": 8.6e7, "list_count": 2}])
     assert m["300005"]["net_wan"] == 8600.0
@@ -209,6 +227,21 @@ def test_tech_cap_limits_candidates_with_note(monkeypatch):
     assert payload["partial"] is True
     assert payload["timings"]["kline_candidates"] == 4
     assert payload["timings"]["kline_evaluated"] == 1
+
+
+@pytest.mark.parametrize("conditions", [{}, {"tech": {"above_ma20": True}}])
+def test_zero_flow_ranks_before_outflow_and_missing_data(monkeypatch, conditions):
+    monkeypatch.setattr(sc, "TECH_CAP", 1)
+    monkeypatch.setattr(sc, "ENRICH_CAP", 1)
+    rows = [{**_flow_rows()[2], "net_amount": -10}, {**_flow_rows()[-1], "net_amount": 0}]
+    fetched = []
+
+    def fetch(code, limit):
+        fetched.append(code)
+        return _bars()
+
+    _screen(conditions, flow_window_fn=lambda days: rows, kline_fetcher=fetch)
+    assert fetched == ["300005"]
 
 
 def test_sort_key_and_limit():
@@ -416,6 +449,96 @@ def test_sustained_volume_requires_sixty_bars():
     assert not sc.preset_pass(feat, {"labels": ["vol_burst"]})[0]
 
 
+def _tag(bars, label):
+    return sc.preset_pass(sc.tech_features(bars), {"labels": [label]})[0]
+
+
+def test_surge_days_uses_exact_number_of_returns_and_precision_at_cutoff():
+    cond = {"labels": ["recent_20cm"]}
+    feat = sc.tech_features(_price_bars([10.] * 20 + [12.] * 6))
+    assert not sc.preset_pass(feat, {**cond, "surge_days": 5})[0]
+    assert sc.preset_pass(feat, {**cond, "surge_days": 6}) == (True, ["近6日1次20cm"])
+    assert sc.preset_pass(feat, cond) == (True, ["近10日1次20cm"])
+    assert not sc.preset_pass(feat, {**cond, "surge_days": 26})[0]
+    assert _tag(_price_bars([10.] * 20 + [11.9]), "recent_20cm")
+    assert not _tag(_price_bars([10.] * 20 + [11.8999]), "recent_20cm")
+
+
+def test_technical_volume_filter_matches_preset_before_rounding():
+    bars = _price_bars([10.] * 21)
+    bars[-1]["volume"] = 1499000
+    feat = sc.tech_features(bars)
+    assert feat["vol_ratio"] == 1.5
+    assert not sc._tech_pass(feat, {"vol_ratio_min": 1.5})[0]
+
+
+def test_custom_volume_cutoffs_keep_precision_in_tech_and_preset_filters():
+    feat = {"vol_ratio": 1.5, "above_ma20": True, "prev_above_ma20": False}
+    assert not sc._tech_pass(feat, {"vol_ratio_min": 1.501})[0]
+    for label, key in [("vol_spike", "spike_mult"), ("break_ma20", "break_mult"),
+                       ("break_ma20", "vol_mult")]:
+        assert not sc.preset_pass(feat, {"labels": [label], key: "1.501"})[0]
+        assert sc.preset_pass(feat, {"labels": [label], key: "1.500"})[0]
+
+
+def test_bad_dates_cannot_pad_a_daily_window_and_old_errors_do_not_poison_recent_prices():
+    bars = _price_bars([10.] * 20 + [9.])
+    assert not _tag(bars[:-1] + [{**bars[-1], "date": bars[-2]["date"]}], "new_low_n")
+    assert not _tag(bars[:-1] + [{**bars[-1], "date": ""}], "new_low_n")
+    older = {**bars[0], "date": "2025-12-31", "close": None}
+    assert _tag([older] + bars, "new_low_n")
+    bars[-3]["close"] = None
+    assert not _tag(bars, "new_low_n")
+
+
+def test_double_then_drawdown_requires_the_low_before_the_peak():
+    assert not _tag(_price_bars([20.0] * 30 + [10.0] * 30), "halve_double")
+    assert not _tag(_price_bars([5.0] + [20.0] * 30 + [10.0] * 30), "halve_double")
+    assert _tag(_price_bars([10.0] * 20 + [20.0] * 20 + [12.0] * 20), "halve_double")
+    assert not _tag(_price_bars([10.0] * 10 + [20.0] * 10 + [12.0]), "halve_double")
+
+
+def test_support_needs_a_real_low_above_unrounded_ma20_and_a_bullish_candle():
+    bars = _price_bars([10.0] * 20 + [10.08])  # MA20 = 10.004
+    bars[-1].update(open=10.05, low=10.01)
+    assert _tag(bars, "ma_support")
+    for low in (10.0, 9.0, None):
+        bars[-1]["low"] = low
+        assert not _tag(bars, "ma_support")
+    bars[-1].update(open=10.10, low=10.01)
+    assert not _tag(bars, "ma_support")
+
+
+def test_oversold_gap_up_with_negative_candle_is_not_a_rebound():
+    bars = _price_bars([10.0] * 16 + [8.0] * 4 + [8.4])
+    assert _tag(bars, "oversold_rebound")
+    bars[-1]["open"] = 8.45
+    assert not _tag(bars, "oversold_rebound")
+
+
+@pytest.mark.parametrize("label,multiple", [("vol_spike", 1.5), ("break_ma20", 1.3), ("vol_dod", 1.2)])
+def test_volume_presets_do_not_round_up_to_threshold(label, multiple):
+    bars = _price_bars([10.0] * 19 + [9.9, 10.1])
+    bars[-1]["volume"] = (multiple - .001) * 1e6
+    assert not _tag(bars, label)
+    bars[-1]["volume"] = multiple * 1e6
+    assert _tag(bars, label)
+    bars[-2]["volume"] = None
+    assert not _tag(bars, label)
+
+
+def test_missing_lows_cannot_create_a_pair_and_missing_volume_cannot_create_a_peak():
+    bars = _price_bars([10.11] * 60)
+    bars[-1]["low"] = None
+    assert not _tag(bars, "pair_bottom")
+    bars[-1]["volume"] = 500001
+    assert not _tag(bars, "vol_shrink")
+    bars[-1]["volume"] = 500000
+    assert _tag(bars, "vol_shrink")
+    bars[-6]["volume"] = 0
+    assert not _tag(bars, "vol_shrink")
+
+
 def test_breakout_volume_parameter_is_independent_for_new_clients():
     feat = {"above_ma20": True, "prev_above_ma20": False,
             "vol_ratio": 1.4, "vol_energy": 1.7, "ret5": 6, "amount_ma5_yi": None}
@@ -473,8 +596,13 @@ def test_zero_change_and_turnover_are_available_values():
     ({"tech": {"rsi_min": 70, "rsi_max": 30}}, "RSI下限"),
     ({"preset": {"labels": ["new_high_n"], "high_n": 30.5}}, "整数"),
     ({"preset": {"labels": ["new_high_n"], "high_n": 121}}, "整数"),
+    ({"preset": {"labels": ["recent_20cm"], "surge_days": 0}}, "整数"),
+    ({"preset": {"labels": ["recent_20cm"], "surge_days": 5.1}}, "整数"),
+    ({"preset": {"labels": ["recent_20cm"], "surge_days": 120}}, "整数"),
     ({"preset": {"labels": ["vol_spike"], "spike_mult": float("nan")}}, "有限数值"),
     ({"preset": {"labels": ["vol_spike"], "spike_mult": -1}}, "不能为负数"),
+    ({"preset": {"labels": ["vol_spike"], "spike_mult": -0.001}}, "不能为负数"),
+    ({"preset": {"labels": ["vol_shrink"], "shrink_ratio": 1.001}}, "0 至 1"),
     ({"preset": {"labels": ["vol_shrink"], "shrink_ratio": 1.2}}, "0 至 1"),
     ({"preset": {"labels": ["ma_trend"], "mode": "invalid"}}, "组合方式"),
 ])
