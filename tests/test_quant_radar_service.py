@@ -641,6 +641,37 @@ def test_enrich_snapshot_overrides_stale_and_fills_industry():
     assert "000001" in by_code  # 报价独有代码追加为新行
 
 
+@pytest.mark.parametrize("day", ["2026-11-11", "2026-11-13", None, "bad-date"])
+def test_radar_skips_unconfirmed_flow_before_scoring_and_saving(tmp_db, monkeypatch, day):
+    from data_store import quant_radar_repo
+
+    freeze_trade_day(monkeypatch, "2026-11-12")
+    sample = {"code": "600435", "price": 11.0, "change_pct": -2.0,
+              "price_date": "2026-11-11", "flow_date": day, "main_net_inflow": -24384400.0}
+    payload = qr.overview(
+        force=True, fetch_changes=lambda: [_change("600435", 8193)],
+        fetch_snapshot=lambda: [sample], futures_signal_fn=lambda: None, volume_fn=lambda: None,
+        fetch_quotes=lambda codes: {"600435": {"price": 11.78, "change_pct": 4.0,
+                                                "quote_at": "2026-11-12T15:00:00+08:00"}})
+    item = payload["stocks"][0]
+    assert item["price"] == 11.78 and item["price_date"] == "2026-11-12"
+    assert item["main_net_inflow"] is None
+    assert not any("主力净流出" in reason for reason in item["reasons"])
+    assert quant_radar_repo.get_day("2026-11-12")[0]["main_net_inflow"] is None
+    assert qr._load_recent_snapshot(["20261112"])[1]["stocks"][0]["main_net_inflow"] is None
+
+
+def test_radar_keeps_current_flow_and_does_not_copy_yesterdays_quote():
+    rows = [{"code": "600000", "flow_date": "20261112", "price_date": "2026-11-12",
+             "price": 10., "main_net_inflow": 1200.},
+            {"code": "000001", "flow_date": "2026-11-11", "price_date": "2026-11-11",
+             "price": 9., "change_pct": 3., "main_net_inflow": -300.}]
+    quotes = {"600000": {"price": 7., "quote_at": "2026-11-11T15:00:00+08:00"}}
+    current, old = qr._enrich_snapshot(rows, quotes, trade_key="20261112")
+    assert current["price"] == 10. and current["main_net_inflow"] == 1200.
+    assert old["price"] is None and old["change_pct"] is None and old["main_net_inflow"] is None
+
+
 def test_enrich_snapshot_keeps_existing_industry_and_ignores_none():
     rows = [{"code": "600000", "industry": "券商", "price": 9.0, "volume_ratio": 2.0}]
     out = qr._enrich_snapshot(rows, {"600000": {"price": None, "turnover": 4.0}},

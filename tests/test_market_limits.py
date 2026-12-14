@@ -195,6 +195,8 @@ def test_new_patterns_recompute_legacy_cached_tags(cache, monkeypatch):
     end = "2026-10-30"
     legacy = {"tags": [], "as_of": end, "status": "已计算"}
     cache[f"pattern:600001.SH:{end}"] = legacy
+    cache[f"pattern:v2:600001.SH:{end}"] = legacy
+    cache[f"pattern:v3:600001.SH:{end}"] = legacy
     calls = []
 
     def records(method, **params):

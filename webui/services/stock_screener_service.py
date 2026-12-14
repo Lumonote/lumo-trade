@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from analysis.screener_patterns import PATTERN_NAMES, pattern_features
+from analysis.screener_patterns import PATTERN_NAMES, close_mean, pattern_features
 
 TECH_CAP = 300          # 技术/量化模型条件最多评估的候选数(逐股日K成本约束)
 ENRICH_CAP = 60         # 未启用日K维度时,仅回填前N只的形态/量能列(纯展示用)
@@ -47,7 +47,7 @@ _FEATURE_MEMORY: Dict[str, tuple] = {}
 _FEATURE_MEMORY_MAX = 8000
 _DISK_CACHE = None
 _DISK_CACHE_READY = False
-_FEATURE_VERSION = 3
+_FEATURE_VERSION = 6
 
 
 def _disk_cache():
@@ -147,18 +147,20 @@ BOARD_PREFIX = {
     "main": ("60", "00"),      # 沪深主板
     "chinext": ("30",),        # 创业板
     "star": ("688", "689"),    # 科创板
-    "bse": ("4", "8"),         # 北交所
+    "bse": ("4", "8", "920"),  # 北交所
 }
 _LIMIT_UP_PCT = {"chinext": 19.8, "star": 19.8, "bse": 29.8, "main": 9.8}
 
 
-def _num(v: Any, ndigits: int = 2) -> Optional[float]:
+def _num(v: Any, ndigits: Optional[int] = 2) -> Optional[float]:
     try:
         if v in (None, "", "-"):
             return None
         value = float(v)
-        return round(value, ndigits) if math.isfinite(value) else None
-    except (TypeError, ValueError):
+        if not math.isfinite(value):
+            return None
+        return value if ndigits is None else round(value, ndigits)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -193,11 +195,13 @@ def _conditions_error(cond: Dict[str, Any]) -> Optional[str]:
         raw = preset.get(key)
         if raw in (None, ""):
             continue
-        value = _num(raw)
+        value = _num(raw, None)
         if value is None:
             return "形态参数必须为有限数值"
         if key in ("high_n", "low_n") and (not float(raw).is_integer() or not 5 <= value <= KLINE_BARS):
             return f"新高/新低天数必须为 5 至 {KLINE_BARS} 的整数"
+        if key == "surge_days" and (not float(raw).is_integer() or not 1 <= value < KLINE_BARS):
+            return f"近期20cm天数必须为 1 至 {KLINE_BARS - 1} 的整数"
         if key in ("vol_mult", "break_mult", "spike_mult", "dod_mult", "amount_min") and value < 0:
             return "量能倍数和成交额不能为负数"
         if key == "shrink_ratio" and not 0 <= value <= 1:
@@ -385,17 +389,26 @@ def build_flow_map(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 
     streak/streak_out = 以最新日为端点的连续净流入/净流出天数;amount_unit 万元。
     """
-    by_code: Dict[str, List[Dict[str, Any]]] = {}
+    # 用整个市场窗口的日期作交易日序列。重复行只取最终快照，缺日中断连续性。
+    by_code: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    dates = set()
     for r in rows or []:
         code = _code6(r.get("ts_code") or r.get("code"))
-        if code:
-            by_code.setdefault(code, []).append(r)
+        date = str(r.get("trade_date") or "").strip().replace("-", "")
+        if code and date:
+            dates.add(date)
+            by_code.setdefault(code, {})[date] = r
+    days = sorted(dates, reverse=True)
     out: Dict[str, Dict[str, Any]] = {}
     for code, items in by_code.items():
-        items.sort(key=lambda r: str(r.get("trade_date")))
-        last = items[-1]
+        last = items.get(days[0])
+        if last is None:
+            continue
         streak = streak_out = 0
-        for r in reversed(items):
+        for date in days:
+            r = items.get(date)
+            if r is None:
+                break
             net = _num(r.get("net_amount"))
             if net is not None and net > 0 and streak_out == 0:
                 streak += 1
@@ -478,16 +491,53 @@ def _limit_threshold(code: str) -> float:
     return _LIMIT_UP_PCT.get(_board_of(code), 9.8) if code else 9.8
 
 
-def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[str, Any]]:
+def _oscillators(closes, highs, lows):
+    rsi_val = macd_golden = kdj_golden = None
+    try:
+        import pandas as pd
+
+        from analysis.technical_analysis import TechnicalAnalysis as TA
+
+        close_s = pd.Series(closes, dtype=float)
+        rsi_s = TA.calculate_rsi(close_s)
+        if len(rsi_s) and pd.notna(rsi_s.iloc[-1]):
+            rsi_val = round(float(rsi_s.iloc[-1]), 1)
+
+        def _golden(diff_s) -> Optional[bool]:
+            d = diff_s.dropna()
+            if len(d) < 4:
+                return None
+            return bool(d.iloc[-1] > 0 and (d.iloc[-4:-1] <= 0).any())
+
+        macd_line, signal_line, _hist = TA.calculate_macd(close_s)
+        macd_golden = _golden(macd_line - signal_line)
+        high_s = pd.Series(highs, dtype=float)
+        low_s = pd.Series(lows, dtype=float)
+        k, d, _j = TA.calculate_kdj(high_s, low_s, close_s)
+        kdj_golden = _golden(k - d)
+    except Exception:
+        pass
+    return rsi_val, macd_golden, kdj_golden
+
+
+def tech_features(bars: List[Dict[str, Any]], code: str = "", *,
+                  oscillators: bool = True, patterns: bool = True) -> Optional[Dict[str, Any]]:
     """日K(≥21根升序) → 均线/区间涨幅/量能/形态 + RSI/MACD金叉/KDJ金叉。
 
     指标计算复用 :mod:`analysis.technical_analysis`;金叉口径=最近3根内上穿。
     不足 21 根 → None;指标子集失败单独置 None(条件按不命中)。
 
-    ``code`` 可选:给出时按板块决定涨停阈值(20日涨停次数/近期20cm),否则按主板 9.8%。
+    ``code`` 可选:给出时按板块决定20日涨停次数的阈值,否则按主板 9.8%。
     """
-    rows = sorted((b for b in bars or [] if _num(b.get("close")) is not None),
-                  key=lambda b: str(b.get("date")))
+    rows = sorted(bars or [], key=lambda b: str(b.get("date")))
+    dates = [str(b.get("date") or "").strip()[:10] for b in rows]
+    if len(rows) < 21 or not all(dates) or len(set(dates)) != len(rows):
+        return None
+    # 只用最后一处坏价之后的连续窗口，不能跳过缺价拼出跨日涨幅。
+    for i in range(len(rows) - 1, -1, -1):
+        if _num(rows[i].get("close")) is None or float(rows[i]["close"]) <= 0:
+            rows = rows[i + 1:]
+            break
     if len(rows) < 21:
         return None
     closes = [float(b["close"]) for b in rows]
@@ -509,44 +559,47 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
         end = len(closes) if end is None else end
         if n <= 0 or end - n < 0:
             return None
-        return sum(closes[end - n:end]) / n
+        return close_mean(closes[end - n:end])
 
     def ma_up(n: int) -> Optional[bool]:
-        cur, prev_ma = ma(n), ma(n, len(closes) - 1)
-        if cur is None or prev_ma is None:
-            return None
-        return cur > prev_ma
+        # 两个相邻窗口仅进出各一个收盘价，避免等值时浮点累加误判向上。
+        return closes[-1] > closes[-n - 1] if len(closes) > n else None
 
     def ret(n: int) -> Optional[float]:
         if len(closes) > n and closes[-n - 1] > 0:
-            return round((closes[-1] / closes[-n - 1] - 1) * 100, 2)
+            return round((closes[-1] / closes[-n - 1] - 1) * 100, 10)
         return None
 
     last, prev_close = closes[-1], closes[-2]
     ma5, ma10, ma20, ma60 = ma(5), ma(10), ma(20), ma(60)
     vol_ratio = None
-    if len(vols) >= 6 and vols[-1] > 0:
+    if all(vols[-6:]):
         base = sum(vols[-6:-1]) / 5
-        vol_ratio = round(vols[-1] / base, 2) if base > 0 else None
+        vol_ratio = vols[-1] / base
 
     # ---- 量能形态 ----
     vol_ma5 = sum(vols[-5:]) / 5 if len(vols) >= 5 else None
-    vol_ma60 = sum(vols[-60:]) / 60 if len(vols) >= 60 else None
-    vol_energy = round(vol_ma5 / vol_ma60, 2) if vol_ma5 and vol_ma60 else None
-    vol_step = round(vols[-1] / vols[-2], 2) if len(vols) >= 2 and vols[-2] > 0 else None
-    vol_peak_ratio = round(vols[-1] / max(vols[-20:]), 2) if vols[-1] > 0 and max(vols[-20:]) > 0 else None
+    vol_ma60 = sum(vols[-60:]) / 60 if len(vols) >= 60 and all(vols[-60:]) else None
+    vol_energy = vol_ma5 / vol_ma60 if vol_ma5 and vol_ma60 else None
+    vol_step = vols[-1] / vols[-2] if all(vols[-2:]) else None
+    vol_peak_ratio = vols[-1] / max(vols[-20:]) if all(vols[-20:]) else None
     # 新浪日K缺成交额时归零;不能把这些零展示为真实的5日均额。
-    amount_ma5_yi = (round(sum(amounts[-5:]) / 5 / 1e8, 2)
+    amount_ma5_yi = (sum(amounts[-5:]) / 5 / 1e8
                      if all(a is not None and a > 0 for a in amounts[-5:]) else None)
 
     # ---- 涨跌幅序列派生:涨停次数 / 20cm / 翻倍腰斩 ----
-    pcts = [(closes[i] / closes[i - 1] - 1) * 100
-            for i in range(1, len(closes)) if closes[i - 1] > 0]
+    pcts = [round((closes[i] / closes[i - 1] - 1) * 100, 10) for i in range(1, len(closes))]
     limit_thr = _limit_threshold(code)
     limit_up_20 = sum(1 for p in pcts[-20:] if p >= limit_thr)
     window60 = closes[-60:]
-    max_gain_60 = round((max(window60) / min(window60) - 1) * 100, 2) if min(window60) > 0 else None
-    drawdown_60 = round((last / max(window60) - 1) * 100, 2) if max(window60) > 0 else None
+    # 同一段行情必须先涨再跌。并列最高收盘取最后一次，仅用峰前的低点。
+    peak = max(window60)
+    peak_idx = len(window60) - 1 - window60[::-1].index(peak)
+    max_gain_60 = drawdown_60 = None
+    if len(window60) == 60:
+        floor = min(window60[:peak_idx + 1])
+        max_gain_60 = round((peak / floor - 1) * 100, 10)
+        drawdown_60 = round((last / peak - 1) * 100, 10)
     surge_20cm = sum(1 for p in pcts[-10:] if p >= 19.0) if pcts else 0
 
     # ---- 均线形态:突破/首次站上/金叉/回踩支撑 ----
@@ -579,34 +632,23 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
     dist_pct = round((last / line_val - 1) * 100, 2) if line_val else None
     touch_pct = round((lows[-1] / line_val - 1) * 100, 2) if line_val else None
 
-    rsi_val = macd_golden = kdj_golden = None
-    try:
-        import pandas as pd
-
-        from analysis.technical_analysis import TechnicalAnalysis as TA
-
-        close_s = pd.Series(closes, dtype=float)
-        rsi_s = TA.calculate_rsi(close_s)
-        if len(rsi_s) and pd.notna(rsi_s.iloc[-1]):
-            rsi_val = round(float(rsi_s.iloc[-1]), 1)
-
-        def _golden(diff_s) -> Optional[bool]:
-            d = diff_s.dropna()
-            if len(d) < 4:
-                return None
-            return bool(d.iloc[-1] > 0 and (d.iloc[-4:-1] <= 0).any())
-
-        macd_line, signal_line, _hist = TA.calculate_macd(close_s)
-        macd_golden = _golden(macd_line - signal_line)
-        high_s = pd.Series(highs, dtype=float)
-        low_s = pd.Series(lows, dtype=float)
-        k, d, _j = TA.calculate_kdj(high_s, low_s, close_s)
-        kdj_golden = _golden(k - d)
-    except Exception:
-        pass
+    # 历史回放仅计算所选指标。普通选股仍缓存完整特征。
+    rsi_val, macd_golden, kdj_golden = (_oscillators(closes, highs, lows)
+                                       if oscillators else (None, None, None))
+    # 标签判定保留计算精度，表格沿用两位小数。缺失的开盘/最低价不借用收盘价命中。
+    preset_values = {
+        "ma5": ma5, "ma10": ma10, "ma20": ma20, "ma60": ma60,
+        "open": legacy_value(rows[-1].get("open"), None), "close": last,
+        "low": legacy_value(rows[-1].get("low"), None),
+        "pct_chg": ret(1), "ret5": ret(5), "ret20": ret(20),
+        "vol_ratio": vol_ratio, "vol_energy": vol_energy, "vol_step": vol_step,
+        "vol_peak_ratio": vol_peak_ratio, "amount_ma5_yi": amount_ma5_yi,
+        "max_gain_60": max_gain_60, "drawdown_60": drawdown_60,
+    }
     return {
         "_version": _FEATURE_VERSION,
-        **pattern_features(bars),
+        "_preset_values": preset_values,
+        **(pattern_features(rows) if patterns else {}),
         "bar_date": str(rows[-1].get("date") or "")[:10],
         "close_history": closes[-KLINE_BARS:],
         # —— 原有技术条件字段 ——
@@ -614,7 +656,7 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
         "ma_bull": (ma5 is not None and ma10 is not None and ma20 is not None
                     and ma5 > ma10 > ma20),
         "new_high_20": last >= max(closes[-20:]),  # 收盘创20日收盘新高
-        "vol_ratio": vol_ratio,
+        "vol_ratio": _num(vol_ratio),
         "rsi": rsi_val,
         "macd_golden": macd_golden,
         "kdj_golden": kdj_golden,
@@ -628,14 +670,14 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
         "ma20": round(ma20, 2) if ma20 else None,
         "ma60": round(ma60, 2) if ma60 else None,
         "ma20_dev": round((last / ma20 - 1) * 100, 2) if ma20 else None,
-        "ret5": ret(5), "ret20": ret(20), "ret60": ret(60),
-        "vol_energy": vol_energy,
-        "vol_step": vol_step,
-        "vol_peak_ratio": vol_peak_ratio,
-        "amount_ma5_yi": amount_ma5_yi,
+        "ret5": _num(ret(5)), "ret20": _num(ret(20)), "ret60": _num(ret(60)),
+        "vol_energy": _num(vol_energy),
+        "vol_step": _num(vol_step),
+        "vol_peak_ratio": _num(vol_peak_ratio),
+        "amount_ma5_yi": _num(amount_ma5_yi),
         "limit_up_20": limit_up_20,
-        "max_gain_60": max_gain_60,
-        "drawdown_60": drawdown_60,
+        "max_gain_60": _num(max_gain_60),
+        "drawdown_60": _num(drawdown_60),
         "dist_pct": dist_pct,
         "touch_pct": touch_pct,
         "line_ref": line_ref,
@@ -649,7 +691,8 @@ def tech_features(bars: List[Dict[str, Any]], code: str = "") -> Optional[Dict[s
         "ma5_up": ma_up(5), "ma10_up": ma_up(10), "ma20_up": ma_up(20),
         "yang": last > opens[-1],
         "surge_20cm_10": surge_20cm,
-        "pair_bottom": _pair_digits(lows[-1]) and lows[-1] <= min(lows[-20:]) * 1.03,
+        "pair_bottom": (_pair_digits(preset_values["low"]) and lows[-1] <= min(lows[-20:]) * 1.03
+                        and all(legacy_value(r.get("low"), None) is not None for r in rows[-20:])),
         "pct_chg": round((last / prev_close - 1) * 100, 2) if prev_close > 0 else None,
     }
 
@@ -696,11 +739,12 @@ def _tech_pass(feat: Optional[Dict[str, Any]], cond: Dict[str, Any]) -> (bool, L
         if not feat["new_high_20"]:
             return False, []
         hits.append("创20日新高")
-    vr_min = _num(cond.get("vol_ratio_min"))
+    vr_min = _num(cond.get("vol_ratio_min"), None)
     if vr_min is not None:
-        if feat["vol_ratio"] is None or feat["vol_ratio"] < vr_min:
+        ratio = (feat.get("_preset_values") or {}).get("vol_ratio", feat.get("vol_ratio"))
+        if ratio is None or ratio < vr_min:
             return False, []
-        hits.append(f"量能放大{feat['vol_ratio']}x")
+        hits.append(f"量能放大{ratio:.2f}x")
     rsi_min, rsi_max = _num(cond.get("rsi_min")), _num(cond.get("rsi_max"))
     if rsi_min is not None and (feat.get("rsi") is None or feat["rsi"] < rsi_min):
         return False, []
@@ -730,7 +774,7 @@ def _t_vol_burst(f: Dict[str, Any], p: Dict[str, float]):
         return False, ""
     if p["amount_min"] > 0 and (amt is None or amt < p["amount_min"]):
         return False, ""
-    return True, f"5日量能{energy}x·5日涨{r5}%" + (f"·均额{amt}亿" if amt is not None else "")
+    return True, f"5日量能{energy:.2f}x·5日涨{r5:.2f}%" + (f"·均额{amt:.2f}亿" if amt is not None else "")
 
 
 def _t_break_ma20(f, p):
@@ -740,7 +784,7 @@ def _t_break_ma20(f, p):
     vr = f.get("vol_ratio")
     if vr is None or vr < p["break_mult"]:
         return False, ""
-    return True, f"放量突破MA20({vr}x)"
+    return True, f"放量突破MA20({vr:.2f}x)"
 
 
 def _t_oversold_rebound(f, p):
@@ -748,9 +792,9 @@ def _t_oversold_rebound(f, p):
     r20, pct, ma5 = f.get("ret20"), f.get("pct_chg"), f.get("ma5")
     if r20 is None or pct is None or ma5 is None:
         return False, ""
-    if r20 > -15 or pct <= 0 or (f.get("close") or 0) < ma5:
+    if r20 > -15 or pct <= 0 or not f.get("yang") or (f.get("close") or 0) < ma5:
         return False, ""
-    return True, f"20日跌{r20}%后反弹"
+    return True, f"20日跌{-r20:.2f}%后反弹"
 
 
 def _t_new_high_n(f, p):
@@ -774,7 +818,7 @@ def _t_vol_spike(f, p):
     vr = f.get("vol_ratio")
     if vr is None or vr < p["spike_mult"]:
         return False, ""
-    return True, f"日K量倍{vr}x"
+    return True, f"日K量倍{vr:.2f}x"
 
 
 def _t_yang_through(f, p):
@@ -809,7 +853,7 @@ def _t_vol_dod(f, p):
     step = f.get("vol_step")
     if step is None or step < p["dod_mult"]:
         return False, ""
-    return True, f"量能日环比{step}x"
+    return True, f"量能日环比{step:.2f}x"
 
 
 def _t_ma_support(f, p):
@@ -817,7 +861,7 @@ def _t_ma_support(f, p):
     ma20, low, close, pct = f.get("ma20"), f.get("low"), f.get("close"), f.get("pct_chg")
     if None in (ma20, low, close) or not pct or pct <= 0:
         return False, ""
-    if low > ma20 * 1.01 or close < ma20:
+    if not f.get("yang") or not ma20 <= low <= ma20 * 1.01 or close < ma20:
         return False, ""
     return True, "回踩MA20反弹"
 
@@ -833,7 +877,7 @@ def _t_vol_shrink(f, p):
     ratio = f.get("vol_peak_ratio")
     if ratio is None or ratio > p["shrink_ratio"]:
         return False, ""
-    return True, f"峰值缩量至{ratio}x"
+    return True, f"峰值缩量至{ratio:.2f}x"
 
 
 def _t_pair_bottom(f, p):
@@ -847,14 +891,22 @@ def _t_halve_double(f, p):
     gain, dd = f.get("max_gain_60"), f.get("drawdown_60")
     if gain is None or dd is None or gain < 100 or dd > -40:
         return False, ""
-    return True, f"60日最高{gain}%·回撤{dd}%"
+    return True, f"60日峰前涨{gain:.2f}%·回撤{-dd:.2f}%"
 
 
 def _t_recent_20cm(f, p):
-    n = f.get("surge_20cm_10")
+    days = int(p["surge_days"])
+    if days == 10:
+        n = f.get("surge_20cm_10")
+    else:
+        closes = f.get("close_history") or []
+        if not 1 <= days < len(closes):
+            return False, ""
+        n = sum(round((cur / prev - 1) * 100, 10) >= 19.0
+                for prev, cur in zip(closes[-days - 1:-1], closes[-days:]))
     if not n:
         return False, ""
-    return True, f"近10日{n}次20cm"
+    return True, f"近{days}日{n}次20cm"
 
 
 def _t_ma_trend_combo(f, p):
@@ -906,14 +958,17 @@ def preset_pass(feat: Optional[Dict[str, Any]], cond: Dict[str, Any]):
     labels = [k for k in (cond.get("labels") or []) if k in PRESET_KEYS]
     if not labels:
         return True, []
+    if feat.get("_preset_values"):
+        feat = {**feat, **feat["_preset_values"]}
     params = dict(PRESET_DEFAULTS)
     for key in PRESET_DEFAULTS:
-        value = _num(cond.get(key))
+        # 比较和参数校验用相同精度，避免将 1.501 倍的下限放宽为 1.50。
+        value = _num(cond.get(key), None)
         if value is not None:
             params[key] = value
     # 兼容旧客户端用 vol_mult 调整「放量突破」;新页面使用独立的 break_mult。
-    if "mode" not in cond and "break_mult" not in cond and _num(cond.get("vol_mult")) is not None:
-        params["break_mult"] = _num(cond["vol_mult"])
+    if "mode" not in cond and "break_mult" not in cond and _num(cond.get("vol_mult"), None) is not None:
+        params["break_mult"] = params["vol_mult"]
     hits: List[str] = []
     any_mode = cond.get("mode") == "any"
     matched = False
@@ -967,6 +1022,12 @@ def screen(conditions: Optional[Dict[str, Any]] = None,
     flow_started = time.monotonic()
     flow_rows = (flow_window_fn or _default_flow_window)(FLOW_STREAK_WINDOW)
     flow_map = build_flow_map(flow_rows)
+
+    def flow_order(code):
+        # 零净流入排在净流出之前。仅缺失值排到末尾，相同净额按代码稳定排序。
+        net = flow_map.get(code, {}).get("main_net_wan")
+        return (-net if net is not None else math.inf, code)
+
     timings["flow_ms"] = int((time.monotonic() - flow_started) * 1000)
     if flow_map:
         dates["flow"] = next(iter(flow_map.values()))["date"]
@@ -1261,7 +1322,7 @@ def screen(conditions: Optional[Dict[str, Any]] = None,
         else:
             if len(survivors) > TECH_CAP:
                 partial = True
-                survivors.sort(key=lambda c: -(flow_map.get(c, {}).get("main_net_wan") or -1e18))
+                survivors.sort(key=flow_order)
                 notes.append(f"技术/形态/量化模型条件仅评估按主力净流入排序的前 {TECH_CAP} 只候选"
                              f"(原候选 {len(survivors)} 只),请先用其他条件收窄")
                 survivors = survivors[:TECH_CAP]
@@ -1364,8 +1425,7 @@ def screen(conditions: Optional[Dict[str, Any]] = None,
 
     # ---------- 列表形态字段回填(未启用日K维度时,仅前 ENRICH_CAP 只供展示) ----------
     if not tech_map and kline_fetcher is not None and survivors:
-        pick = sorted(survivors,
-                      key=lambda c: -(flow_map.get(c, {}).get("main_net_wan") or -1e18))
+        pick = sorted(survivors, key=flow_order)
         pick = pick[:ENRICH_CAP]
         enrich_started = time.monotonic()
         persist: List[tuple] = []
