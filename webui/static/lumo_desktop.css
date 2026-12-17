@@ -4469,6 +4469,30 @@ body.notify-hidden .market-corner-ticker {
   max-width: 170px;
 }
 
+#autoFollowForm {
+  display: grid;
+  gap: 12px;
+  scroll-margin-top: 110px;
+  scroll-margin-bottom: 68px;
+}
+
+#autoFollowForm .actions {
+  margin-top: 0;
+}
+
+#autoFollowScreenOptions .item-meta {
+  margin-top: 8px;
+}
+
+#autoFollowForm .form-group,
+#autoFollowForm label {
+  min-width: 0;
+}
+
+#autoFollowForm :disabled {
+  opacity: .6;
+}
+
 .capital-controls label,
 .capital-backfill-field,
 .paper-reset-field {

@@ -144,7 +144,7 @@ class RuntimeConfigurationService:
 
     @staticmethod
     def default_auto_follow_config() -> dict[str, Any]:
-        # 模拟盘自动跟单(机会报告→模拟盘前向验证):默认关闭。
+        # 兼容只跟机会榜的配置，新选股来源默认关闭。
         from webui.services.paper_auto_follow_service import DEFAULT_CONFIG
 
         return dict(DEFAULT_CONFIG)
@@ -295,8 +295,10 @@ class RuntimeConfigurationService:
     def save_auto_follow_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         from webui.services.paper_auto_follow_service import normalize_config
 
-        current = self.load_auto_follow_config()
-        merged = normalize_config(_deep_merge(current, payload or {}))
+        if not isinstance(payload, dict):
+            raise ValueError("跟单设置必须为对象")
+        # conditions 是完整的筛选快照，不能把用户已取消的筛选项合并回来。
+        merged = normalize_config({**self.load_auto_follow_config(), **payload}, strict=True)
         path = self._save_user_config("paper_auto_follow.json", merged)
         return {"success": True, "path": str(path), "auto_follow": merged}
 

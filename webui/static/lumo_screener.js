@@ -623,19 +623,35 @@
     });
     var runBtn = $('scrRunBtn');
     if (runBtn) runBtn.addEventListener('click', run);
-    var transfer = $('scrToPortfolio');
-    if (transfer) transfer.addEventListener('click', function () {
-      if (!validateInputs()) return;
-      var conditions = buildPayload();
-      delete conditions.sort;
-      delete conditions.limit;
-      delete conditions.refresh_features;
-      try {
-        sessionStorage.setItem('lumo.portfolio.fromScreener', JSON.stringify(conditions));
-        window.location.assign('/desktop/portfolio?from=screener');
-      } catch (err) {
-        renderError('无法暂存当前条件，请检查本地存储权限。');
-      }
+    ['scrToPortfolio', 'scrToFollow'].forEach(function (id) {
+      var transfer = $(id);
+      if (!transfer) return;
+      transfer.addEventListener('click', function () {
+        if (!validateInputs()) return;
+        var conditions = buildPayload();
+        var sort = conditions.sort;
+        delete conditions.sort;
+        delete conditions.limit;
+        delete conditions.refresh_features;
+        try {
+          if (id === 'scrToFollow') {
+            var keys = Object.keys(conditions.market || {}).filter(function (key) {
+              return key !== 'exclude_st' && key !== 'exclude_limit_up';
+            });
+            if (!keys.length && !Object.keys(conditions).some(function (key) { return key !== 'market'; })) {
+              toast('请设置选股条件，仅排除 ST 或涨停股不能自动跟单。');
+              return;
+            }
+            sessionStorage.setItem('lumo.autoFollow.fromScreener', JSON.stringify({ conditions: conditions, sort: sort }));
+            window.location.assign('/desktop/settings?from=screener#autoFollowForm');
+          } else {
+            sessionStorage.setItem('lumo.portfolio.fromScreener', JSON.stringify(conditions));
+            window.location.assign('/desktop/portfolio?from=screener');
+          }
+        } catch (err) {
+          renderError('无法暂存当前条件，请检查本地存储权限。');
+        }
+      });
     });
     var resetBtn = $('scrResetBtn');
     if (resetBtn) resetBtn.addEventListener('click', resetAll);

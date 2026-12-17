@@ -120,6 +120,45 @@ def test_paper_report_recovery_match_and_local_pet_query(robyn_module, tmp_path,
         connection.reset_for_testing()
 
 
+def test_paper_screen_settings_and_close_trigger(robyn_module, isolated_price_db, monkeypatch):
+    from datetime import datetime
+    from robyn.testing import TestClient
+    from data_store import screener_history
+    from tests.screener_research_fixture import seed_market
+
+    core = robyn_module.webui_core
+    dates = seed_market(isolated_price_db, size=8)
+    now = [datetime.fromisoformat(dates[-1] + "T14:00")]
+    monkeypatch.setattr(screener_history, "MIN_MARKET", 8)
+    monkeypatch.setattr(core.PAPER_TRADING_SERVICE, "_now_fn", lambda: now[0])
+    monkeypatch.setattr(core.AUTO_FOLLOW_SERVICE, "_now_fn", lambda: now[0])
+    monkeypatch.setattr(core.PAPER_TRADING_SERVICE, "_quote_provider", lambda _: {})
+    monkeypatch.setattr(core, "_paper_eod_market_env", lambda: None)
+    monkeypatch.setattr(core, "_latest_primary_opportunity_reports", lambda **kw: pytest.fail("机会榜已关闭"))
+    path = "/api/settings/auto-follow"
+    with TestClient(robyn_module.app) as client:
+        settings = dict(enabled=True, opportunity_enabled=False, screener_enabled=True,
+                        conditions={"market": {"price_max": 5}})
+        assert client.post(path, json_data=settings).json()["screens"]["placed"] == 0
+        conditions = {"flow": {"main_net_min": 4006}}
+        cfg = client.post(path, json_data={"conditions": conditions}).json()["auto_follow"]
+        assert cfg["conditions"] == conditions  # 已移除价格条件
+        for invalid in ({"conditions": {}}, {"screen_limit": 0}, {"screen_limit": 21},
+                        {"screener_enabled": False}, {"portfolio_enabled": True, "portfolio_id": "missing"}):
+            assert client.post(path, json_data=invalid).status_code == 400
+        assert core.CONFIGURATION_SERVICE.load_auto_follow_config() == cfg
+        assert not core.PAPER_TRADING_SERVICE.orders()
+        now[0] = now[0].replace(hour=16)
+        assert core.run_paper_eod(dates[-2])["historical"]
+        assert not core.PAPER_TRADING_SERVICE.orders()
+        assert core.run_paper_eod()["screens"]["placed"] == 2
+        assert client.post("/api/paper/match", json_data={}).json()["placed"] == 0
+        assert client.get("/api/paper/auto-follow").json()["counts"] == {"pending": 2}
+        ask = {"question": "为什么自动跟单还没买入？", "scope": "page", "page": "paper_trading"}
+        answer = client.post("/api/agent/query", json_data=ask).json()["answer"]
+        assert "条件选股" in answer and "机会榜" not in answer
+
+
 def test_watchlist_storage_error_is_not_a_successful_empty_response(robyn_module):
     from robyn.testing import TestClient
 

@@ -1,11 +1,11 @@
-"""模拟盘自动跟单服务(机会报告 → 模拟盘前向验证闭环)。
+"""模拟盘自动跟单服务(机会报告、投资组合、条件选股 → 模拟盘)。
 
 机会挖掘报告生成后,按配置档位(默认 A 级 score>=78)对达档股票自动以
 「次日开盘价」在模拟盘建仓;EOD 引擎里按持有天数(默认 5 个交易日)到期后
 挂次日开盘价卖单平仓。等于给评分算法装上持续 walk-forward 前向验证。
 
-幂等:同一报告日期 + 股票代码只下一次单(状态台账落 JSON 文件,key=
-"YYYY-MM-DD:code"),重复解析同一报告/重跑同日挖掘不会重复建仓。
+组合与条件选股只使用当日收盘信号，按配置排序、限量，沿用模拟盘等额和持有期规则。
+三种来源共用日期 + 股票代码的幂等键，重复扫描不会重复建仓。
 
 依赖注入:PaperTradingService、配置 loader(callable → dict)、事件服务均由
 调用方注入,可离线测试(参照 tests/test_paper_auto_follow.py)。
@@ -13,14 +13,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import threading
 from datetime import datetime
 from pathlib import Path
 
+from webui.services.daily_history import last_closed_day
+
+logger = logging.getLogger(__name__)
+SCREEN_SOURCES = {"portfolio": "投资组合", "screener": "条件选股"}
+
 DEFAULT_CONFIG = {
     "enabled": False,        # 默认关
+    "opportunity_enabled": True,  # 老配置只跟机会榜
+    "portfolio_enabled": False,
+    "portfolio_id": "",
+    "screener_enabled": False,
+    "conditions": {},
+    "screen_sort": "main_net_wan",
+    "screen_limit": 5,       # 两个选股来源合计每日最多新增笔数
     "min_score": 78.0,       # 最低档位:A 级
     "per_stock_amount": 20000.0,  # 单票金额(元)
     "hold_days": 5,          # 持有交易日数
@@ -28,31 +41,42 @@ DEFAULT_CONFIG = {
 }
 
 
-def normalize_config(raw: dict | None) -> dict:
+def normalize_config(raw: dict | None, *, strict=False) -> dict:
     cfg = dict(DEFAULT_CONFIG)
     raw = raw or {}
-    cfg["enabled"] = str(raw.get("enabled", cfg["enabled"])).strip().lower() in ("1", "true", "yes", "on")
-    try:
-        score = float(raw.get("min_score", cfg["min_score"]))
-        if math.isfinite(score) and 0 <= score <= 100:
-            cfg["min_score"] = score
-    except (TypeError, ValueError):
-        pass
-    try:
-        amount = float(raw.get("per_stock_amount", cfg["per_stock_amount"]))
-        if math.isfinite(amount) and amount > 0:
-            cfg["per_stock_amount"] = amount
-    except (TypeError, ValueError):
-        pass
-    try:
-        hold = int(raw.get("hold_days", cfg["hold_days"]))
-        if hold > 0:
-            cfg["hold_days"] = hold
-    except (TypeError, ValueError):
-        pass
+    for key in ("enabled", "opportunity_enabled", "portfolio_enabled", "screener_enabled"):
+        cfg[key] = str(raw.get(key, cfg[key])).strip().lower() in ("1", "true", "yes", "on")
+    cfg["portfolio_id"] = str(raw.get("portfolio_id") or "").strip()
+    cfg["conditions"] = raw["conditions"] if isinstance(raw.get("conditions"), dict) else {}
+    cfg["screen_sort"] = str(raw.get("screen_sort", cfg["screen_sort"])).strip()
+    for key, parse, valid, message in (
+        ("screen_limit", int, lambda n: 1 <= n <= 20, "每日选股上限需为 1 至 20 的整数"),
+        ("min_score", float, lambda n: 0 <= n <= 100, "机会评分需在 0 至 100 之间"),
+        ("per_stock_amount", float, lambda n: n > 0, "单票金额必须为正数"),
+        ("hold_days", int, lambda n: n > 0, "持有天数必须为正整数"),
+    ):
+        try:
+            value = parse(str(raw.get(key, cfg[key])))
+            if math.isfinite(value) and valid(value):
+                cfg[key] = value
+                continue
+        except (TypeError, ValueError, OverflowError):
+            pass
+        if strict:
+            raise ValueError(message)
+        if key == "screen_limit":
+            cfg["portfolio_enabled"] = cfg["screener_enabled"] = False
     price_type = str(raw.get("price_type") or cfg["price_type"]).strip().lower()
     if price_type in ("open", "close"):
         cfg["price_type"] = price_type
+    elif strict:
+        raise ValueError("买入方式只支持次交易日开盘价或收盘价")
+    if strict and cfg["enabled"]:
+        if cfg["portfolio_enabled"] or cfg["screener_enabled"]:
+            from webui.services.paper_follow_screener import validate_screen_config
+            validate_screen_config(cfg)
+        elif not cfg["opportunity_enabled"]:
+            raise ValueError("请至少开启一个跟单来源")
     return cfg
 
 
@@ -64,12 +88,14 @@ def _report_date_from_filename(filename: str) -> str | None:
 
 
 class PaperAutoFollowService:
-    def __init__(self, paper_service, config_loader, state_path, *, events=None, now_fn=None):
+    def __init__(self, paper_service, config_loader, state_path, *, events=None, now_fn=None, screen_loader=None):
         self._paper = paper_service
         self._config_loader = config_loader
         self._state_path = Path(state_path)
         self._events = events
         self._now_fn = now_fn or datetime.now
+        self._screen_loader = screen_loader
+        self._scan_lock = threading.Lock()
         self._lock = threading.Lock()
 
     # ----------------------------- 配置 / 状态 -----------------------------
@@ -146,7 +172,34 @@ class PaperAutoFollowService:
             if len(recent) < 30:
                 recent.append({**entry, "status": stage, "note": note})
         return {"config": self.config(), "last_report": state.get("last_report"),
+                "last_screens": state.get("last_screens", {}),
                 "counts": counts, "entries": recent}
+
+    def _place_buy(self, entries, cfg, date, item, source, label, filename=""):
+        """持台账锁调用。三种来源共用原有委托标记，兼容写入中断后的恢复。"""
+        code = item["code"]
+        key = f"{date}:{code}"
+        if key in entries:
+            return None
+        name = str(item.get("name") or item.get("stock_name") or "")
+        order = self._paper.place_follow_order(
+            key, code, "buy", cfg["price_type"], amount=cfg["per_stock_amount"], name=name,
+        )
+        score = item.get("score") if source == "opportunity" else item.get("opp_score")
+        entries[key] = {
+            "key": key, "report_date": date, "report_file": filename,
+            "source": source, "source_label": label, "reason": str(item.get("reason") or ""),
+            "code": code, "name": name, "score": score, "rating": item.get("rating") or "",
+            "buy_order_id": order.get("id"), "sell_order_id": None,
+            "status": "rejected" if order.get("status") == "rejected" else "open",
+            "buy_fill_date": None, "filled_qty": None,
+            "hold_days": cfg["hold_days"], "price_type": cfg["price_type"],
+            "created_at": self._now_fn().strftime("%Y-%m-%d %H:%M:%S"),
+            "note": order.get("note") or "",
+        }
+        if order.get("recovered") or order.get("status") == "rejected":
+            return None
+        return {"code": code, "order_id": order.get("id"), "score": score}
 
     # ----------------------------- 报告跟单 -----------------------------
 
@@ -156,7 +209,7 @@ class PaperAutoFollowService:
         返回 {"enabled", "placed", "skipped", "orders": [...]}; 开关关闭时不下单。
         """
         cfg = self.config()
-        if not cfg["enabled"]:
+        if not cfg["enabled"] or not cfg["opportunity_enabled"]:
             return {"enabled": False, "placed": 0, "skipped": 0, "orders": []}
         report = report or {}
         filename = report_file or report.get("file") or ""
@@ -183,39 +236,13 @@ class PaperAutoFollowService:
                 if not re.fullmatch(r"\d{6}", code) or not math.isfinite(score) or not cfg["min_score"] <= score <= 100:
                     continue
                 qualified += 1
-                key = f"{report_date}:{code}"
-                if key in entries:   # 幂等:同一报告日期同一股票不重复下单
+                order = self._place_buy(entries, cfg, report_date, {**item, "code": code, "score": score},
+                                        "opportunity", "机会挖掘", filename)
+                if order is None:
                     skipped += 1
-                    continue
-                order = self._paper.place_follow_order(
-                    key, code, "buy", cfg["price_type"],
-                    amount=cfg["per_stock_amount"],
-                    name=str(item.get("name") or item.get("stock_name") or ""),
-                )
-                entry = {
-                    "key": key,
-                    "report_date": report_date,
-                    "report_file": filename,
-                    "code": code,
-                    "name": str(item.get("name") or item.get("stock_name") or ""),
-                    "score": score,
-                    "rating": item.get("rating") or "",
-                    "buy_order_id": order.get("id"),
-                    "sell_order_id": None,
-                    "status": "rejected" if order.get("status") == "rejected" else "open",
-                    "buy_fill_date": None,
-                    "filled_qty": None,
-                    "hold_days": cfg["hold_days"],
-                    "price_type": cfg["price_type"],
-                    "created_at": self._now_fn().strftime("%Y-%m-%d %H:%M:%S"),
-                    "note": order.get("note") or "",
-                }
-                entries[key] = entry
-                if order.get("recovered"):
-                    skipped += 1
-                elif entry["status"] == "open":
+                else:
                     placed += 1
-                    orders.append({"code": code, "order_id": order.get("id"), "score": score})
+                    orders.append(order)
             state["last_report"] = {
                 "file": filename, "date": report_date, "total": len(items), "qualified": qualified,
                 "placed": placed, "skipped": skipped, "config": cfg,
@@ -230,6 +257,96 @@ class PaperAutoFollowService:
                 payload={"report_date": report_date, "orders": orders},
             )
         return {"enabled": True, "placed": placed, "skipped": skipped, "orders": orders}
+
+    # ----------------------------- 收盘选股跟单 -----------------------------
+
+    def follow_screens(self) -> dict:
+        """只跟当日收盘信号。组合优先，两类选股共用每日限额，机会榜不占额度。"""
+        with self._scan_lock:
+            cfg = self.config()
+            sources = [s for s in SCREEN_SOURCES if cfg[s + "_enabled"]]
+            result = {"placed": 0, "sources": {}}
+            if not cfg["enabled"] or not sources:
+                return result
+            now = self._now_fn()
+            date = now.date().isoformat()
+            if now.weekday() >= 5 or last_closed_day(now) != now.date():
+                return {**result, "message": "工作日 15:30 后检查当日收盘信号"}
+            state = self._load_state()
+            if self._reset_after_close(state, date):
+                return {**result, "message": "账户今日已重置，下一交易日恢复选股跟单"}
+            if not self._remaining(state, cfg, date):
+                # 达到上限后的轮询不重新计算，也不覆盖当日实际命中数和来源。
+                return {**result, "message": "今日选股跟单已达上限"}
+
+            for source in sources:
+                summary = self._follow_screen(source, cfg, date)
+                result["sources"][source] = summary
+                result["placed"] += summary["placed"]
+            return result
+
+    @staticmethod
+    def _reset_after_close(state, date):
+        # 盘前、盘中重置不影响尚未产生的当日信号，收盘后重置则不能重放该日信号。
+        return state.get("reset_at", "") >= date.replace("-", "") + "_153000"
+
+    @staticmethod
+    def _remaining(state, cfg, date):
+        used = sum(e.get("report_date") == date and e.get("source") in SCREEN_SOURCES
+                   for e in state["entries"].values())
+        return max(0, cfg["screen_limit"] - used)
+
+    def _follow_screen(self, source, cfg, date):
+        summary = {"date": date, "label": SCREEN_SOURCES[source], "total": 0,
+                   "placed": 0, "skipped": 0, "message": ""}
+        stocks = []
+        # 全市场计算不占用下单/复盘锁，数据不足或组合被删除时仍能处理其他来源。
+        if self._remaining(self._load_state(), cfg, date):
+            try:
+                from webui.services.paper_follow_screener import screen_candidates
+                scan = (self._screen_loader or screen_candidates)(source, cfg, date)
+                if scan["updated_at"] != date:
+                    raise ValueError("选股日期与当日不符，已跳过")
+                stocks = scan["stocks"]
+                summary.update(label=scan["label"], total=len(stocks), message=scan.get("message", ""))
+            except ValueError as exc:
+                summary["message"] = str(exc)
+            except Exception:
+                logger.exception("模拟盘%s选股失败", SCREEN_SOURCES[source])
+                summary["message"] = "选股失败，请检查本机收盘数据"
+        else:
+            summary["message"] = "今日选股跟单已达上限"
+
+        orders = []
+        with self._lock:
+            state = self._load_state()
+            if (cfg != self.config() or self._now_fn().date().isoformat() != date
+                    or self._reset_after_close(state, date)):
+                return {**summary, "message": "日期、账户或配置已变更，已跳过本次选股"}
+            remaining = self._remaining(state, cfg, date)
+            entries = state["entries"]
+            size = len(entries)
+            for item in stocks:
+                if len(entries) - size >= remaining:  # 中断后恢复的委托也占用今日额度
+                    summary["message"] = "今日选股跟单已达上限"
+                    break
+                if not re.fullmatch(r"[0-9]{6}", str(item.get("code") or "")) or item.get("degraded"):
+                    continue
+                order = self._place_buy(entries, cfg, date, item, source, summary["label"])
+                if order:
+                    orders.append(order)
+                else:
+                    summary["skipped"] += 1
+            summary["placed"] = len(orders)
+            latest = state.setdefault("last_screens", {})
+            if latest.get(source) != summary or len(entries) != size:
+                latest[source] = summary
+                self._save_state(state)
+        if orders:
+            self._emit("auto_follow_buy", f"{summary['label']}已挂模拟买单 {len(orders)} 笔",
+                       f"{date} 收盘选股，等待下一交易日撮合",
+                       payload={"source": source, "report_date": date, "orders": orders})
+        return summary
 
     # ----------------------------- EOD 到期平仓 -----------------------------
 

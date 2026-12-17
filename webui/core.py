@@ -123,7 +123,7 @@ DB_BACKUP_SERVICE = DbBackupService()
 NOTIFICATION_EVENTS = NotificationEventService()
 # 评分算法健康度:优先读 results_dir()(桌面/CLI 统一目录),回退仓内 results/(历史回测CSV所在)
 SCORING_HEALTH_SERVICE = ScoringHealthService([RESULTS_DIR, PROJECT_ROOT / "results"])
-# 模拟盘自动跟单(机会报告达档自动建仓,EOD 持有到期平仓;默认关闭,配置见后台设置页)
+# 模拟盘自动跟单(机会榜达档、组合与条件收盘选股，EOD 到期平仓)
 AUTO_FOLLOW_SERVICE = PaperAutoFollowService(
     PAPER_TRADING_SERVICE,
     CONFIGURATION_SERVICE.load_auto_follow_config,
@@ -4048,7 +4048,8 @@ def _get_job_snapshot(job_id=None):
 
 def follow_opportunity_report(path=None):
     """任务完成直接触发。重启、外部挖掘或刚开启跟单时，只补扫当天最新的 Top 榜。"""
-    if not AUTO_FOLLOW_SERVICE.config()["enabled"]:
+    cfg = AUTO_FOLLOW_SERVICE.config()
+    if not cfg["enabled"] or not cfg["opportunity_enabled"]:
         return None
     if path is None:
         prefix = PAPER_TRADING_SERVICE._trade_date().replace("-", "")
@@ -4066,6 +4067,28 @@ def follow_opportunity_report(path=None):
     if not rows:
         return None
     return AUTO_FOLLOW_SERVICE.follow_report({"items": rows[:20]}, report_file=path.name, only_new=True)
+
+
+def check_paper_follows():
+    """设置保存和手动检查共用，单个来源失败时继续撮合已有委托。"""
+    result = {"follow": None, "screens": {"placed": 0}}
+    warnings = []
+    try:
+        result["follow"] = follow_opportunity_report()
+    except Exception as exc:
+        warnings.append(f"今日报告检查失败：{exc}")
+    try:
+        screens = AUTO_FOLLOW_SERVICE.follow_screens()
+        result["screens"] = screens
+        for item in screens["sources"].values():
+            if item["message"]:
+                warnings.append(f"{item['label']}：{item['message']}")
+    except Exception as exc:
+        logger.exception("自动选股跟单检查失败")
+        warnings.append(f"选股检查失败：{exc}")
+    if warnings:
+        result["warning"] = "。".join(warnings)
+    return result
 
 
 def _run_opportunity_job(job_id, params):
@@ -4474,8 +4497,7 @@ def run_paper_eod(date=None):
     """执行一次模拟盘 EOD(撮合补算 + 盯市 + 当日复盘 markdown)。
 
     供守护线程与 /api/paper/settle 复用;返回 PaperTradingService.run_eod(...) 结果。
-    复盘完成后联动:① 自动跟单到期检查(持有 N 个交易日后挂次日开盘卖单);
-    ② 当日有持仓/成交时把「复盘完成 + 盈亏/胜率摘要」写入应用内通知事件。"""
+    当日复盘后检查持仓到期和选股跟单，有持仓或成交时发送复盘通知。"""
     current = not date or str(date) == PAPER_TRADING_SERVICE._trade_date()
     loader = PAPER_TRADING_SERVICE.matching_loader(STOCK_KLINE_SERVICE.history) if current else None
     result = PAPER_TRADING_SERVICE.run_eod(
@@ -4492,6 +4514,10 @@ def run_paper_eod(date=None):
         )
     except Exception as exc:  # noqa: BLE001 — 跟单收尾失败不影响复盘本身
         logger.warning(f"自动跟单 EOD 处理失败: {exc}")
+    try:
+        result["screens"] = AUTO_FOLLOW_SERVICE.follow_screens()
+    except Exception as exc:
+        logger.warning("自动选股跟单失败: %s", exc)
     if result.get('activity'):
         try:
             stats = PAPER_TRADING_SERVICE.stats()
@@ -4517,20 +4543,29 @@ def _paper_eod_loop(after_close, interval):
         now = datetime.datetime.now()
         today = now.date()
         session = today.weekday() < 5 and datetime.time(9, 30) <= now.time() < after_close
+        closed = today.weekday() < 5 and now.time() >= after_close
+        checked_screens = False
         try:
             follow_opportunity_report()
         except Exception as exc:
             logger.warning("自动跟单补扫失败: %s", exc)
         try:
-            if today.weekday() < 5 and now.time() >= after_close and _paper_eod_last_date != today:
+            if closed and _paper_eod_last_date != today:
                 result = run_paper_eod(today.isoformat())
+                checked_screens = "screens" in result
                 _paper_eod_last_date = today  # 当天只跑一次(run_eod 本身对复盘文件也幂等)
                 if result.get('generated'):
                     print(f"[paper-eod] 已生成当日复盘 {result.get('review_path')}")
-            elif initial or session or (today.weekday() < 5 and now.time() >= after_close):
+            elif initial or session or closed:
                 run_paper_matching()
         except Exception as exc:  # noqa: BLE001 — 守护线程绝不能因偶发错误退出
             print(f"[paper-eod] 调度循环异常: {exc}")
+        # 日线、资金和板块可能晚于复盘入库；旧持仓估值失败也不应阻塞新信号。
+        if closed and not checked_screens:
+            try:
+                AUTO_FOLLOW_SERVICE.follow_screens()
+            except Exception as exc:
+                logger.warning("自动选股跟单补扫失败: %s", exc)
         initial = False
         # 盘中每分钟检查，开盘前不因默认 30 分钟间隔错过开盘。
         opening = datetime.datetime.combine(today, datetime.time(9, 30))

@@ -220,3 +220,120 @@ def test_expiry_places_sell_and_closes_position(paper_mod, tmp_path):
     sells = [t for t in paper.trades() if t["side"] == "sell"]
     assert len(sells) == 1 and sells[0]["qty"] == 2000
     assert sells[0]["traded_at"].startswith("2026-06-10")  # 到期次日开盘成交
+
+
+def _signals(date, *codes, label="条件选股"):
+    return {"updated_at": date, "label": label,
+            "stocks": [{"code": code, "name": "样本", "reason": "资金流入"} for code in codes]}
+
+
+def test_all_sources_share_daily_keys_and_screen_budget_survives_restart(paper_mod, tmp_path):
+    paper = _paper_svc(paper_mod)
+    cfg = dict(enabled=True, portfolio_enabled=True, portfolio_id="flow", screener_enabled=True,
+               conditions={"flow": {"main_net_min": 1}}, screen_limit=2, price_type="close",
+               per_stock_amount=6000, hold_days=3)
+    date = "2026-06-04"
+
+    def load(source, config, today):
+        assert config["screen_sort"] == "main_net_wan" and today == date
+        if source == "portfolio":
+            return _signals(date, "600001", "600002", label="资金持续流入")
+        return _signals(date, "600002", "600003", "600004")
+
+    def service():
+        return PaperAutoFollowService(paper, lambda: cfg, tmp_path / "auto.json",
+                                      screen_loader=load, now_fn=paper._now)
+
+    svc = service()
+    assert svc.follow_report(_report([_item("600001", 85)]))["placed"] == 1
+    result = svc.follow_screens()
+    assert result["placed"] == 2
+    assert result["sources"]["portfolio"]["skipped"] == result["sources"]["screener"]["skipped"] == 1
+    assert svc.follow_report(_report([_item("600003", 99)]))["skipped"] == 1
+    entries = {entry["code"]: entry for entry in svc.entries()}
+    assert entries["600001"]["source"] == "opportunity"
+    assert entries["600002"]["source_label"] == "资金持续流入"
+    assert entries["600003"]["source"] == "screener" and entries["600003"]["score"] is None
+    assert entries["600003"]["reason"] == "资金流入" and entries["600003"]["hold_days"] == 3
+    assert all(o["amount_budget"] == 6000 and o["price_type"] == "close" for o in paper.orders())
+    svc = service()
+    assert svc.follow_screens()["placed"] == 0
+    assert svc.status()["last_screens"]["portfolio"]["total"] == 2
+    assert len(paper.orders()) == 3
+    cfg["screen_limit"] = 3
+    assert svc.follow_screens()["placed"] == 1
+    assert len(paper.orders()) == 4
+    svc.reset_account()
+    assert svc.follow_screens()["placed"] == 0
+    assert not paper.orders() and not svc.status()["last_screens"]
+
+
+def test_screens_wait_for_close_and_discard_stale_or_disabled_results(paper_mod, tmp_path):
+    now = [datetime(2026, 6, 4, 15, 29)]
+    cfg = dict(enabled=True, opportunity_enabled=False, screener_enabled=True,
+               conditions={"market": {"price_min": 5}})
+    paper = _paper_svc(paper_mod)
+    calls = []
+
+    def load(source, config, date):
+        calls.append(source)
+        if len(calls) == 1:
+            return _signals("2026-06-03", "600001")
+        cfg["enabled"] = False
+        return _signals(date, "600002")
+
+    svc = PaperAutoFollowService(paper, lambda: cfg, tmp_path / "auto.json",
+                                 now_fn=lambda: now[0], screen_loader=load)
+    assert not svc.follow_report(_report([_item("600000", 95)]))["enabled"]
+    assert svc.follow_screens()["placed"] == 0 and not calls
+    svc.reset_account()  # 盘中重置，当日收盘后仍应检查新的选股信号
+    now[0] = datetime(2026, 6, 6, 18)
+    assert svc.follow_screens()["placed"] == 0 and not calls
+    now[0] = datetime(2026, 6, 4, 15, 30)
+    assert "日期" in svc.follow_screens()["sources"]["screener"]["message"]
+    assert "配置已变更" in svc.follow_screens()["sources"]["screener"]["message"]
+    assert svc.follow_screens()["placed"] == 0
+    assert calls == ["screener", "screener"] and not paper.orders()
+
+
+def test_interrupted_screen_recovers_without_exceeding_limit(paper_mod, tmp_path, monkeypatch):
+    paper = _paper_svc(paper_mod)
+    cfg = dict(enabled=True, portfolio_enabled=True, portfolio_id="flow", screen_limit=1)
+    svc = PaperAutoFollowService(paper, lambda: cfg, tmp_path / "auto.json", now_fn=paper._now,
+                                 screen_loader=lambda s, c, day: _signals(day, "600001", "600002"))
+    with monkeypatch.context() as patch:
+        def interrupted(_state):
+            raise OSError("写入中断")
+        patch.setattr(svc, "_save_state", interrupted)
+        with pytest.raises(OSError):
+            svc.follow_screens()
+    assert svc.follow_screens()["placed"] == 0
+    assert svc.status()["counts"] == {"pending": 1}
+    assert [o["ts_code"] for o in paper.orders()] == ["600001"]
+
+
+def test_failed_plan_does_not_block_conditions_or_expiry_after_disabling(paper_mod, tmp_path):
+    clock = [datetime(2026, 6, 4, 16)]
+    paper = paper_mod.PaperTradingService(quote_provider=lambda _: {}, now_fn=lambda: clock[0])
+    cfg = dict(enabled=True, portfolio_enabled=True, portfolio_id="deleted", screener_enabled=True,
+               conditions={"market": {"price_min": 5}}, price_type="close", hold_days=1)
+
+    def load(source, config, date):
+        if source == "portfolio":
+            raise ValueError("组合不存在")
+        return _signals(date, "600001")
+
+    svc = PaperAutoFollowService(paper, lambda: cfg, tmp_path / "auto.json",
+                                 now_fn=lambda: clock[0], screen_loader=load)
+    assert svc.follow_screens()["placed"] == 1
+    assert svc.status()["last_screens"]["portfolio"]["message"] == "组合不存在"
+    cfg["enabled"] = False
+    days = ["2026-06-05", "2026-06-08", "2026-06-09"]
+    loader = lambda _: _daily_df(days)
+    for day in days:
+        clock[0] = datetime.fromisoformat(day + "T16:00")
+        paper.run_eod(day, ohlcv_loader=loader, write_review=False)
+        svc.process_eod(day, ohlcv_loader=loader)
+        assert not svc.follow_screens()["placed"]
+    assert svc.status()["counts"] == {"closed": 1}
+    assert [o["price_type"] for o in paper.orders()] == ["open", "close"]
