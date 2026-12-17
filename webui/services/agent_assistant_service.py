@@ -662,13 +662,28 @@ def _paper_answer(question: str) -> str | None:
         data = follow.status()
         cfg, report, counts = data["config"], data["last_report"], data["counts"]
         price = "收盘" if cfg["price_type"] == "close" else "开盘"
-        lines = [f"自动跟单已开启，最低 {cfg['min_score']:g} 分，按次交易日{price}价买入。"
+        sources = []
+        if cfg.get("opportunity_enabled", True):
+            sources.append(f"机会榜最低 {cfg['min_score']:g} 分")
+        screens = {key: label for key, label in (("portfolio", "投资组合"), ("screener", "条件选股"))
+                   if cfg.get(key + "_enabled")}
+        sources.extend(screens.values())
+        lines = [f"自动跟单已开启，{'、'.join(sources)}，按次交易日{price}价买入。"
                  if cfg["enabled"] else "自动跟单已关闭，已有委托继续撮合。"]
-        if report:
+        if report and cfg.get("opportunity_enabled", True):
             lines.append(f"{report['date']} 榜单共 {report['total']} 只，达标 {report['qualified']} 只，"
                          f"新增 {report['placed']} 笔，重复跳过 {report['skipped']} 笔。")
-        elif cfg["enabled"]:
+        elif cfg["enabled"] and cfg.get("opportunity_enabled", True):
             lines.append("尚未发现可处理的今日机会榜，请检查机会挖掘任务。")
+        for key, label in screens.items():
+            if not cfg["enabled"]:
+                break
+            scan = data.get("last_screens", {}).get(key)
+            if scan:
+                lines.append(f"{scan['date']} {scan['label']} 命中 {scan['total']} 只，新增 {scan['placed']} 笔。"
+                             + scan["message"])
+            else:
+                lines.append(f"{label}等待工作日 15:30 后的当日收盘信号。")
         lines.append(f"待买入 {counts.get('pending', 0)} 笔，已买入持有 {counts.get('holding', 0)} 笔，"
                      f"拒单 {counts.get('rejected', 0)} 笔，撤单 {counts.get('cancelled', 0)} 笔。")
         rows = [e for e in data["entries"] if e["code"] == code[1]] if code else data["entries"]

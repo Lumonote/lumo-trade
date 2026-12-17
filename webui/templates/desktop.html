@@ -15,6 +15,28 @@
     <link rel="stylesheet" href="/static/lumo_panic.css?v={{ asset_v('lumo_panic.css') }}" />
     <link rel="stylesheet" href="/static/lumo_agent_assistant.css?v={{ asset_v('lumo_agent_assistant.css') }}" />
     {% set is_portfolio = active_page == 'portfolio' %}
+    {% macro screen_sort_options() %}
+      <option value="main_net_wan" selected>主力净流入</option>
+      <option value="change_pct">涨跌幅</option>
+      <option value="ret5">5日涨幅</option>
+      <option value="ret20">20日涨幅</option>
+      <option value="ret60">60日涨幅</option>
+      <option value="ma20_dev">MA20偏离</option>
+      <option value="vol_energy">量能倍数</option>
+      <option value="vol_ratio">单日量倍</option>
+      <option value="amount_ma5_yi">5日均额</option>
+      <option value="limit_up_20">20日涨停数</option>
+      <option value="activity">量化活跃度</option>
+      <option value="accum_score">吸筹评分</option>
+      <option value="opp_score">机会评分</option>
+      <option value="dragon_net_wan">龙虎榜净买</option>
+      <option value="turnover">换手率</option>
+      <option value="quant_buy">量化买入票数</option>
+      <option value="ambush_score">逆势承接分位（牛股挖掘）</option>
+      <option value="pos60">60日位置（牛股挖掘）</option>
+      <option value="dip60">下跌日主力净占比（牛股挖掘）</option>
+      <option value="elasticity">日波动（牛股挖掘）</option>
+    {% endmacro %}
     {% if is_portfolio %}
     <link rel="stylesheet" href="/static/lumo_screener_research.css?v={{ asset_v('lumo_screener_research.css') }}" />
     {% endif %}
@@ -581,31 +603,13 @@
               <div class="actions screener-actions">
                 <label>排序
                   <select id="scrSort">
-                    <option value="main_net_wan" selected>主力净流入</option>
-                    <option value="change_pct">涨跌幅</option>
-                    <option value="ret5">5日涨幅</option>
-                    <option value="ret20">20日涨幅</option>
-                    <option value="ret60">60日涨幅</option>
-                    <option value="ma20_dev">MA20偏离</option>
-                    <option value="vol_energy">量能倍数</option>
-                    <option value="vol_ratio">单日量倍</option>
-                    <option value="amount_ma5_yi">5日均额</option>
-                    <option value="limit_up_20">20日涨停数</option>
-                    <option value="activity">量化活跃度</option>
-                    <option value="accum_score">吸筹评分</option>
-                    <option value="opp_score">机会评分</option>
-                    <option value="dragon_net_wan">龙虎榜净买</option>
-                    <option value="turnover">换手率</option>
-                    <option value="quant_buy">量化买入票数</option>
-                    <option value="ambush_score">逆势承接分位（牛股挖掘）</option>
-                    <option value="pos60">60日位置（牛股挖掘）</option>
-                    <option value="dip60">下跌日主力净占比（牛股挖掘）</option>
-                    <option value="elasticity">日波动（牛股挖掘）</option>
+                    {{ screen_sort_options() }}
                   </select>
                 </label>
                 <button class="button" type="button" id="scrRunBtn">开始选股</button>
                 {% if not is_portfolio %}
                 <button class="button secondary" type="button" id="scrToPortfolio" title="把当前条件带到投资组合页，可编辑、保存和回测">带入投资组合</button>
+                <button class="button secondary" type="button" id="scrToFollow" title="带入当前条件和排序，在模拟盘跟单设置中确认后生效">带入自动跟单</button>
                 {% endif %}
                 <button class="button secondary" type="button" id="scrResetBtn">重置条件</button>
                 <label class="scr-inline-check" title="{{ '从本机历史重新计算，需要下载数据时另勾选按需补齐历史' if is_portfolio else '跳过后端已缓存的日K/形态特征，强制重新拉取（首次选股后一般不需要）' }}">
@@ -670,7 +674,7 @@
               <span class="panel-meta" id="paperFollowMeta">正在读取跟单配置…</span>
               <div class="actions">
                 <a class="button secondary compact" href="/desktop/settings#autoFollowForm">跟单设置</a>
-                <button class="button compact" type="button" id="paperMatchBtn" title="检查今日榜单，按已有行情撮合到期委托">检查并撮合</button>
+                <button class="button compact" type="button" id="paperMatchBtn" title="检查已开启的跟单来源，按已有行情撮合到期委托">检查并撮合</button>
               </div>
             </div>
             <div class="panel-body">
@@ -1428,9 +1432,8 @@
               <span id="autoFollowMeta" class="panel-meta">读取中</span>
             </div>
             <form id="autoFollowForm" class="panel-body">
-              <p class="item-meta">开启后检查今日最新机会榜及后续新榜，达标股票按下一交易日开盘价或收盘价模拟买入。同日同股只挂一次，持有到期后挂下一交易日开盘卖单。关闭后继续管理已有委托和持仓。</p>
-              <div class="form-grid" style="margin-top: 10px;">
-                <label>自动跟单
+              <div class="form-grid">
+                <label>自动跟单总开关
                   <select name="enabled">
                     <option value="0">关闭（默认）</option>
                     <option value="1">开启</option>
@@ -1442,21 +1445,55 @@
                     <option value="close">次交易日收盘价</option>
                   </select>
                 </label>
-                <label>最低档位（评分）
-                  <input name="min_score" type="number" min="50" max="100" step="1" value="78" title="默认 78 = A 级" />
-                </label>
                 <label>单票金额（元）
-                  <input name="per_stock_amount" type="number" min="2000" step="1000" value="20000" />
+                  <input name="per_stock_amount" type="number" min="2000" step="1000" value="20000" required />
                 </label>
                 <label>持有天数（交易日）
-                  <input name="hold_days" type="number" min="1" max="60" value="5" />
+                  <input name="hold_days" type="number" min="1" max="60" value="5" required />
                 </label>
               </div>
+              <div class="form-group">
+                跟单来源（可多选）
+                <div class="check-row">
+                  <label><input name="opportunity_enabled" type="checkbox" checked /> 投资机会挖掘</label>
+                  <label><input name="portfolio_enabled" type="checkbox" /> 投资组合</label>
+                  <label><input name="screener_enabled" type="checkbox" /> 条件选股</label>
+                </div>
+              </div>
+              <div class="form-grid">
+                <label>机会榜最低评分
+                  <input name="min_score" type="number" min="50" max="100" step="1" value="78" required />
+                </label>
+                <label>跟单组合
+                  <select name="portfolio_id"><option value="">正在读取组合…</option></select>
+                </label>
+              </div>
+              <div class="form-group">
+                <div class="actions">
+                  <a class="button secondary compact" href="/desktop/portfolio">管理投资组合</a>
+                  <a class="button secondary compact" href="/desktop/screener">设置选股条件</a>
+                  <button class="button secondary compact" type="button" id="autoFollowClear" hidden>清除条件</button>
+                </div>
+                <input name="conditions" type="hidden" value="{}" />
+                <p class="item-meta" id="autoFollowConditions"></p>
+              </div>
+              <div id="autoFollowScreenOptions" hidden>
+                <div class="form-grid">
+                  <label>组合与条件排序（从高到低）
+                    <select name="screen_sort">{{ screen_sort_options() }}</select>
+                  </label>
+                  <label>组合与条件每日合计上限（只）
+                    <input name="screen_limit" type="number" min="1" max="20" value="5" required />
+                  </label>
+                </div>
+                <p class="item-meta">工作日 15:30 起使用本地当日收盘数据，数据缺失时跳过。先检查组合，再检查选股条件。命中任一子策略即可入选，统一使用上方单票金额和持有天数。</p>
+              </div>
+              <p class="item-meta">开启后保存即检查所选来源。机会榜随挖掘更新，同日同股只挂一次。到期挂次交易日开盘卖单，关闭跟单后继续管理已有委托和持仓。</p>
               <div class="actions">
-                <button class="button" type="submit">保存自动跟单配置</button>
+                <button class="button" type="submit" disabled>保存自动跟单配置</button>
                 <a class="button secondary" href="/desktop/paper_trading">查看模拟盘</a>
               </div>
-              <p id="autoFollowStatus" class="item-meta" style="margin-top: 10px;"></p>
+              <p id="autoFollowStatus" class="item-meta" role="status"></p>
             </form>
           </div>
 

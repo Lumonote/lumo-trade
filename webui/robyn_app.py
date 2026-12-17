@@ -1455,9 +1455,10 @@ def paper_auto_follow_status(request: Request) -> Response:
 
 @_native_post("/api/paper/match")
 def paper_match(request: Request) -> Response:
-    follow = webui_core.follow_opportunity_report()
+    checks = webui_core.check_paper_follows()
     result = webui_core.run_paper_matching()
-    return _json_response({**result, "placed": (follow or {}).get("placed", 0)})
+    placed = (checks["follow"] or {}).get("placed", 0) + checks["screens"]["placed"]
+    return _json_response({**result, **checks, "placed": placed})
 
 
 @_native_post("/api/paper/settle")
@@ -2166,13 +2167,13 @@ def stock_financial_statements(request: Request) -> Response:
 
 @_native_post("/api/settings/auto-follow")
 def save_auto_follow_settings(request: Request) -> Response:
-    """保存模拟盘自动跟单配置（开关 / 最低档位 / 单票金额 / 持有天数 / 买入方式）。"""
-    result = webui_core.CONFIGURATION_SERVICE.save_auto_follow_settings(_request_json(request))
+    """保存模拟盘自动跟单配置，立即检查已启用的来源。"""
+    try:
+        result = webui_core.CONFIGURATION_SERVICE.save_auto_follow_settings(_request_json(request))
+    except ValueError as exc:
+        return _json_response({"error": str(exc)}, status_code=400)
     if result["auto_follow"]["enabled"]:
-        try:
-            result["follow"] = webui_core.follow_opportunity_report()
-        except Exception as exc:
-            result["warning"] = f"配置已保存，今日报告检查失败：{exc}"
+        result.update(webui_core.check_paper_follows())
     return _json_response(result)
 
 
