@@ -491,7 +491,8 @@ def _limit_threshold(code: str) -> float:
     return _LIMIT_UP_PCT.get(_board_of(code), 9.8) if code else 9.8
 
 
-def _oscillators(closes, highs, lows):
+def _oscillators_pandas(closes, highs, lows):
+    """原 pandas 实现，仅在窗口出现零振幅等罕见路径时兜底。"""
     rsi_val = macd_golden = kdj_golden = None
     try:
         import pandas as pd
@@ -518,6 +519,91 @@ def _oscillators(closes, highs, lows):
     except Exception:
         pass
     return rsi_val, macd_golden, kdj_golden
+
+
+def _oscillators(closes, highs, lows):
+    """RSI(14)/MACD/KDJ 末值判定，口径与 TechnicalAnalysis 一致。
+
+    逐股构造 pandas Series 约需 8.6ms/只，回测中会占主要耗时；这里用等价递推
+    实现，仅当 KDJ 窗口出现零振幅(RSV 为 NaN)等罕见路径时回退到 pandas 版本。
+    """
+    try:
+        n = len(closes)
+        if n < 2 or len(highs) != n or len(lows) != n:
+            return None, None, None
+        closes = [float(x) for x in closes]
+        highs = [float(x) for x in highs]
+        lows = [float(x) for x in lows]
+        if not all(math.isfinite(x) for x in closes + highs + lows):
+            return _oscillators_pandas(closes, highs, lows)
+
+        # RSI(14)：涨跌幅的 14 日简单均值（与 TA.calculate_rsi 相同）
+        rsi_val = None
+        if n >= 15:
+            gain = loss = 0.0
+            for i in range(n - 14, n):
+                delta = closes[i] - closes[i - 1]
+                if delta > 0:
+                    gain += delta
+                else:
+                    loss -= delta
+            gain /= 14.0
+            loss /= 14.0
+            if gain == 0 and loss == 0:
+                rsi_val = 50.0
+            elif loss == 0:
+                rsi_val = 100.0
+            else:
+                rsi_val = 100.0 - 100.0 / (1.0 + gain / loss)
+            rsi_val = round(rsi_val, 1)
+
+        def _ema_adjust(values, span):
+            alpha = 2.0 / (span + 1.0)
+            keep = 1.0 - alpha
+            num = den = 0.0
+            out = []
+            for value in values:
+                num = num * keep + value
+                den = den * keep + 1.0
+                out.append(num / den)
+            return out
+
+        def _golden(diff) -> Optional[bool]:
+            if len(diff) < 4:
+                return None
+            return bool(diff[-1] > 0 and any(x <= 0 for x in diff[-4:-1]))
+
+        fast = _ema_adjust(closes, 12)
+        slow = _ema_adjust(closes, 26)
+        macd_line = [a - b for a, b in zip(fast, slow)]
+        signal_line = _ema_adjust(macd_line, 9)
+        macd_golden = _golden([a - b for a, b in zip(macd_line, signal_line)])
+
+        # KDJ(9,3,3)：9 日滚动极值 → RSV，K/D 为 alpha=1/3 的递推平滑
+        k = d = None
+        started = False
+        kd_diff = []
+        for i in range(n):
+            if i < 8:
+                continue
+            lo = min(lows[i - 8:i + 1])
+            hi = max(highs[i - 8:i + 1])
+            if hi == lo:
+                return _oscillators_pandas(closes, highs, lows)
+            rsv = (closes[i] - lo) / (hi - lo) * 100.0
+            rsv = min(100.0, max(0.0, rsv))
+            if not started:
+                k = d = rsv
+                started = True
+            else:
+                # 与 pandas ewm(alpha=1/3, adjust=False) 相同的增量写法，保留末位浮点行为。
+                k = k + (rsv - k) / 3.0
+                d = d + (k - d) / 3.0
+            kd_diff.append(k - d)
+        kdj_golden = _golden(kd_diff)
+        return rsi_val, macd_golden, kdj_golden
+    except Exception:
+        return _oscillators_pandas(closes, highs, lows)
 
 
 def tech_features(bars: List[Dict[str, Any]], code: str = "", *,

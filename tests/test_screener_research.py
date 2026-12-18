@@ -114,6 +114,26 @@ def test_trade_dates_overlap_limits_and_net_value():
     assert report['periods'][-1]['win_rate'] is None
 
 
+def test_report_includes_benchmark_and_risk_metrics():
+    days = ['d'+str(i) for i in range(7)]
+    book = Portfolio([dict(name='样本',period=2,weight=100)],days,.002,30000)
+    book.advance({},[{'a':'A','b':'B','c':'C'}],100)
+    book.advance({'a':quote(),'b':quote(11)},[{'a':'again'}],101)
+    book.advance({'a':quote(10.5)},[{}],102)
+    book.advance({'a':quote(9.45,10.5)},[{}],103)
+    book.advance({},[{}],104)
+    book.advance({'a':quote(10.2,9.45)},[{'a':'late'}],105)
+    book.advance({},[{}],106)
+    s = book.report()['summary']
+    assert s['benchmark_return'] == pytest.approx(.06)
+    assert s['excess_return'] == pytest.approx(s['account_return'] - .06)
+    assert s['annualized_return'] == pytest.approx((1+s['account_return'])**(242/7)-1, abs=1e-6)
+    assert s['sharpe'] is not None and s['calmar'] is not None
+    assert s['cost_drag'] == pytest.approx((1/9) * .002, rel=1e-6)
+    assert 0 < s['capital_utilization'] <= 1
+    assert s['max_positions'] >= s['avg_positions'] >= 0
+
+
 def test_two_accounts_have_independent_capital_and_ex_rights_returns():
     legs = [dict(name=str(i),period=2,weight=w) for i,w in enumerate((70,30))]
     book = Portfolio(legs, ['a','b','c','d'],0,30000)

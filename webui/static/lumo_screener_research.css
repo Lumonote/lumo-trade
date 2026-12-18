@@ -49,7 +49,7 @@
 #srProgress { width: min(28%,240px); height: 9px; accent-color: var(--blue); }
 #srCancel { margin-left: auto; }
 #srError, #srFeedback { color: var(--red); overflow-wrap:anywhere; }
-.sr-kpis { margin: 14px 0 8px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; }
+.sr-kpis { margin: 14px 0 8px; display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; }
 .sr-kpis div { padding: 12px 15px; color: var(--muted); font-size: 12px; min-width: 0; }
 .sr-kpis div + div { border-left: 1px solid var(--line); }
 .sr-kpis b { display: block; margin-top: 3px; color: var(--ink); font-size: clamp(18px,1.6vw,26px); letter-spacing: -.03em; }
@@ -87,4 +87,5 @@
   .sr-edit { gap:8px; } #srPlans button { padding:6px 10px; }
   .sr-params span { margin-left:0; } .sr-kpis div { padding:10px; }
 }
+@media (max-width: 1000px) { .sr-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 @media (max-width: 760px) { .sr-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }

@@ -225,14 +225,21 @@
     $('srReport').hidden = false;
     const s = report.summary, x = s.counts;
     $('srStats').innerHTML = [['胜率',pct(s.win_rate)],['笔均净收益',signed(s.mean)],['盈亏比',ratio(s.payoff)],
-      ['账户收益',signed(s.account_return)],['最大回撤',signed(s.max_dd)]].map(([k,v])=>'<div>'+k+'<b>'+v+'</b></div>').join('');
+      ['账户收益',signed(s.account_return)],['最大回撤',signed(s.max_dd)],
+      ['基准收益',signed(s.benchmark_return)],['超额收益',signed(s.excess_return)]].map(([k,v])=>'<div>'+k+'<b>'+v+'</b></div>').join('');
     set('srScope', report.start+' 至 '+report.end+' · '+report.days+' 个交易日 · '+report.universe.toLocaleString()+' 只股票 · '+
       s.n+' 笔平仓（'+s.wins+' 胜 / '+s.losses+' 负 / '+s.flat+' 平） · 期末 '+s.end_value.toLocaleString('zh-CN')+' 元'+
       (job.cached ? ' · 缓存' : '')+' · '+report.calculated_at.slice(0,16).replace('T',' '));
     const flags = report.notes.filter(n => n.includes('可用 ') || n.includes('未覆盖') || n.includes('缺少有效样本'));
     const halves = report.halves.map((h,i)=>(i ? '后段' : '前段')+' '+h.n+' 笔 · 胜率 '+pct(h.win_rate)+' · 笔均 '+pct(h.mean,true));
+    const risk = [s.annualized_return != null ? '年化 '+pct(s.annualized_return,true) : '',
+      s.sharpe != null ? '夏普 '+ratio(s.sharpe) : '', s.calmar != null ? '卡玛 '+ratio(s.calmar) : '',
+      s.capital_utilization != null ? '资金利用率 '+pct(s.capital_utilization) : '',
+      s.avg_positions != null ? '平均持仓 '+ratio(s.avg_positions)+' 只' : '',
+      s.max_positions != null ? '最多 '+s.max_positions+' 只' : '',
+      s.cost_drag != null ? '费用拖累 '+pct(s.cost_drag) : ''].filter(Boolean).join(' · ');
     set('srStability', [!s.sufficient ? '样本不足或信号过于集中' : '', ...flags,
-      s.pending ? '未平仓 '+s.pending+' 笔' : '', ...halves].filter(Boolean).join('　'));
+      s.pending ? '未平仓 '+s.pending+' 笔' : '', ...halves, risk].filter(Boolean).join('　'));
     $('srNotes').innerHTML = '<p>平仓涉及 '+s.stocks+' 只股票、'+s.signal_days+' 个信号日。各子策略独立记账，胜率按笔统计，账户按本金权重合并。</p>' +
       report.notes.map(n=>'<p>'+esc(n)+'</p>').join('') + '<p>分段日期 '+esc(report.middle)+
       ' · 次日不可买 '+(x.blocked||0)+' · 持仓重叠 '+(x.overlap||0)+' · 延期卖出 '+(x.delayed||0)+' · 期末不足持有期 '+(x.tail||0)+'</p>';
@@ -315,9 +322,9 @@
     }
     const periods = view === 'periods';
     const rows = periods ? report.branches.concat(report.periods) : report.monthly;
-    target.innerHTML=table([periods?'子策略 / 统一持有期':'月份','平仓','胜 / 负 / 平','胜率','笔均净收益','盈亏比','账户收益',...(periods?['最大回撤']:[])],
+    target.innerHTML=table([periods?'子策略 / 统一持有期':'月份','平仓','胜 / 负 / 平','胜率','笔均净收益','盈亏比',...(periods?[]:['基准收益']),'账户收益',...(periods?['最大回撤']:[])],
       rows.map(r=>[periods ? (r.name?esc(r.name)+' · '+r.weight+'%':'全部策略')+' · '+r.period+' 日':esc(r.month),
-        r.n,[r.wins,r.losses,r.flat].join(' / '),pct(r.win_rate),signed(r.mean),ratio(r.payoff),signed(r.account_return),
+        r.n,[r.wins,r.losses,r.flat].join(' / '),pct(r.win_rate),signed(r.mean),ratio(r.payoff),...(periods?[]:[signed(r.benchmark_return)]),signed(r.account_return),
         ...(periods?[signed(r.max_dd)]:[])]));
   }
 

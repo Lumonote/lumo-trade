@@ -1,6 +1,7 @@
 """按交易日推进的条件选股模拟账户。每个子策略独立记账，合并净值按初始权重计算。"""
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -70,6 +71,9 @@ class Account:
         self.stats = Stats()
         self.skips = Counter()
         self.details = [] if detail else None
+        self.fees = 0.0
+        self.exposure = []
+        self.positions = []
 
     def advance(self, t, dates, quotes, previous):
         # 今日收盘售出的现金次日才可再用。开仓预算不借用今日收盘后的净值。
@@ -99,6 +103,7 @@ class Account:
                 continue
             net = round(pos.value / pos.cost - 1 - self.cost, 12)
             self.cash += pos.cost * (1 + net)
+            self.fees += pos.cost * self.cost
             self.stats.record(pos.signal, code, net)
             self.skips['delayed'] += int(t > pos.due)
             if self.details is not None:
@@ -106,7 +111,10 @@ class Account:
                                          sell=day, entry=pos.price, exit=q.close, net=net,
                                          delayed=t-pos.due, evidence=pos.evidence))
             del self.held[code]
-        self.nav.append(self.cash + sum(pos.value for pos in self.held.values()))
+        held_value = sum(pos.value for pos in self.held.values())
+        self.nav.append(self.cash + held_value)
+        self.exposure.append(held_value)
+        self.positions.append(len(self.held))
 
 
 def drawdowns(values):
@@ -147,9 +155,58 @@ class Portfolio:
             total.days.update(a.stats.days)
             skips.update(a.skips)
         skips['tail'] += sum(map(len, self.previous))
-        return dict(**total.summary(), period=period, account_return=curve[-1]-1,
-                    end_value=round(curve[-1]*self.capital, 2), max_dd=min(drawdowns(curve)),
-                    pending=sum(len(a.held) for a in accounts), counts=dict(skips)), curve
+        account_return = curve[-1] - 1
+        max_dd = min(drawdowns(curve))
+        metrics = self._risk_metrics(accounts, curve, max_dd)
+        benchmark = self._benchmark_return()
+        metrics['benchmark_return'] = benchmark
+        metrics['excess_return'] = (account_return - benchmark
+                                    if benchmark is not None and math.isfinite(account_return) else None)
+        return dict(**total.summary(), period=period, account_return=account_return,
+                    end_value=round(curve[-1]*self.capital, 2), max_dd=max_dd,
+                    pending=sum(len(a.held) for a in accounts), counts=dict(skips), **metrics), curve
+
+    def _benchmark_return(self):
+        baseline = self.index[0] if self.index else None
+        if not baseline:
+            return None
+        last = next((v for v in reversed(self.index) if v), None)
+        return last / baseline - 1 if last else None
+
+    def _risk_metrics(self, accounts, curve, max_dd):
+        """账户口径风险指标：年化、夏普、卡玛、资金利用率、持仓数与费用拖累。"""
+        days = len(curve)
+        if not days:
+            return dict(annualized_return=None, sharpe=None, calmar=None, capital_utilization=None,
+                        avg_positions=None, max_positions=None, cost_drag=None)
+        returns, previous = [], 1.0
+        for value in curve:
+            returns.append(value / previous - 1 if previous else 0.0)
+            previous = value
+        mean = sum(returns) / days
+        std = math.sqrt(sum((x - mean) ** 2 for x in returns) / (days - 1)) if days > 1 else 0.0
+        sharpe = mean / std * math.sqrt(242) if std > 1e-12 else None
+        annualized = curve[-1] ** (242 / days) - 1 if curve[-1] > 0 else None
+        calmar = annualized / abs(max_dd) if annualized is not None and max_dd < 0 else None
+        weights = [leg['weight'] / 100 for leg in self.legs]
+        fees = sum(weight * a.fees for weight, a in zip(weights, accounts))
+        utilization, counts = [], []
+        for t in range(days):
+            total_exposure = total_positions = 0.0
+            for weight, a in zip(weights, accounts):
+                if t < len(a.exposure):
+                    nav = a.nav[t] if t < len(a.nav) else 0.0
+                    total_exposure += weight * (a.exposure[t] / nav if nav > 0 else 0.0)
+                    total_positions += a.positions[t] if t < len(a.positions) else 0
+            utilization.append(total_exposure)
+            counts.append(total_positions)
+        def finite(value):
+            return float(value) if value is not None and math.isfinite(value) else None
+        return dict(annualized_return=finite(annualized), sharpe=finite(sharpe), calmar=finite(calmar),
+                    capital_utilization=finite(sum(utilization) / days) if days else None,
+                    avg_positions=finite(sum(counts) / days) if days else None,
+                    max_positions=int(max(counts)) if counts else 0,
+                    cost_drag=finite(fees))
 
     def report(self):
         main, curve = self._combined()
@@ -166,14 +223,20 @@ class Portfolio:
         for r in details:
             for stats in (months[r['sell'][:7]], halves[int(r['sell'] >= middle)]):
                 stats.record(r['signal'], r['code'], r['net'])
-        monthly, start = [], 1.
-        for t, day in enumerate(self.dates):
-            if t+1 == len(curve) or day[:7] != self.dates[t+1][:7]:
-                monthly.append(dict(month=day[:7], **months[day[:7]].summary(), account_return=curve[t]/start-1))
-                start = curve[t]
         baseline = self.index[0]
         points = [dict(day=d, nav=v, dd=dd, benchmark=b/baseline if b and baseline else None)
                   for d, v, dd, b in zip(self.dates, curve, drawdowns(curve), self.index)]
+        monthly, start, bench_start = [], 1., 1.
+        for t, day in enumerate(self.dates):
+            if t+1 == len(curve) or day[:7] != self.dates[t+1][:7]:
+                point_bench = points[t]['benchmark']
+                month_bench = (point_bench / bench_start - 1
+                               if point_bench is not None and bench_start else None)
+                monthly.append(dict(month=day[:7], **months[day[:7]].summary(), account_return=curve[t]/start-1,
+                                    benchmark_return=month_bench))
+                start = curve[t]
+                if point_bench is not None:
+                    bench_start = point_bench
         return dict(summary=main, curve=points, monthly=monthly, halves=[s.summary() for s in halves],
                     middle=middle, periods=[self._combined(h)[0] for h in PERIODS],
                     branches=branches, trades=details)
