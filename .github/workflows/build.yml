@@ -116,7 +116,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-tags: true
+          # 标签事件已经指定了目标引用，额外拉取全部标签会与附注标签的对象冲突。
+          fetch-tags: ${{ github.ref_type == 'branch' }}
 
       - name: Setup Python
         uses: actions/setup-python@v5
