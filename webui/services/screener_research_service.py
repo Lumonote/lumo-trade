@@ -20,6 +20,8 @@ from webui.services import daily_history, screener_replay
 from webui.services.market_health_service import now
 
 _NAMESPACE = 'screener_research_v1'
+# 报告结构版本：字段口径变化时递增，恢复旧版本记录会明确拒绝而不是按新口径误读。
+_REPORT_SCHEMA = 2
 _lock = threading.RLock()
 _jobs = OrderedDict()
 # 固定一个工作线程，保证 SQLite 的 data_version 来自同一连接，限制全市场回放内存。
@@ -122,7 +124,8 @@ def _run(job, spec, refresh, fill):
             result.update(calculated_at=now().isoformat(timespec='seconds'), settings=spec)
             result['notes'] = notes + result['notes']
             if spec['mode'] == 'backtest':
-                raw = zlib.compress(json.dumps(result,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode())
+                payload = dict(schema=_REPORT_SCHEMA, report=result)
+                raw = zlib.compress(json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode())
                 encoded = base64.b64encode(raw).decode('ascii')
         with _lock:
             check()
@@ -176,7 +179,13 @@ def dispatch(data):
             if not saved:
                 raise ValueError('尚未保存回测记录')
             try:
-                report = json.loads(zlib.decompress(base64.b64decode(saved[0], validate=True)))
+                decoded = json.loads(zlib.decompress(base64.b64decode(saved[0], validate=True)))
+                if isinstance(decoded, dict) and 'schema' in decoded and 'report' in decoded:
+                    if decoded['schema'] != _REPORT_SCHEMA:
+                        raise ValueError('unsupported report schema')
+                    report = decoded['report']
+                else:
+                    report = decoded  # 兼容升级前保存的未包装报告
                 screener_replay.validate(report['settings']['legs'])
                 trades = report.pop('trades')
             except (ValueError, KeyError, TypeError, zlib.error) as exc:

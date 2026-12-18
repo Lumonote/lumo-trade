@@ -280,6 +280,19 @@ def test_tech_features_includes_rsi_and_golden_crosses():
     assert flat["macd_golden"] is False  # 单边下跌无金叉
 
 
+def test_fast_oscillators_match_pandas_reference():
+    cases = [_v_bars(), _v_bars(n=60, reb=6), _bars(n=30, up=True), _bars(n=30, up=False)]
+    flat = [dict(b) for b in _v_bars()]
+    for b in flat[-9:]:
+        b["high"] = b["low"] = b["close"]
+    cases.append(flat)
+    for bars in cases:
+        closes = [b["close"] for b in bars]
+        highs = [b["high"] for b in bars]
+        lows = [b["low"] for b in bars]
+        assert sc._oscillators(closes, highs, lows) == sc._oscillators_pandas(closes, highs, lows)
+
+
 def test_tech_condition_rsi_and_golden_cross_filters():
     payload = _screen({"tech": {"macd_golden": True}},
                       kline_fetcher=lambda code, limit: _v_bars() if code == "600000" else _bars(up=False))

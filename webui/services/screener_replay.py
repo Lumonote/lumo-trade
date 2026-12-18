@@ -265,7 +265,7 @@ def _available(bars, params):
     return (any if params.get('mode') == 'any' else all)(ready(label) for label in labels)
 
 
-def _match(c, code, bars, hits, current):
+def _match(c, code, bars, hits, current, cache=None):
     preset, tech, quant = c.get('preset', {}), c.get('tech', {}), c.get('quant', {})
     labels = preset.get('labels', [])
     if not _available(bars, preset):
@@ -282,7 +282,15 @@ def _match(c, code, bars, hits, current):
         return None
     feat = {}
     if labels or tech or current:
-        feat = sc.tech_features(bars, code, oscillators=oscillator, patterns=bool(sc.PATTERN_NAMES.keys() & set(labels)))
+        # 同一交易日、同一股票的多条子策略常要求同一套特征，按口径复用一次计算。
+        patterns = bool(sc.PATTERN_NAMES.keys() & set(labels))
+        key = (code, oscillator, patterns)
+        if cache is not None and key in cache:
+            feat = cache[key]
+        else:
+            feat = sc.tech_features(bars, code, oscillators=oscillator, patterns=patterns)
+            if cache is not None:
+                cache[key] = feat
         if not feat:
             return None
         for test, params in ((sc.preset_pass,preset), (sc._tech_pass,tech)):
@@ -298,6 +306,7 @@ def _match(c, code, bars, hits, current):
             return None
         if not _min(values['buy'], quant, 'buy_min') or values['sell'] > quant.get('sell_max', 30):
             return False
+        feat = dict(feat)
         feat.update(quant_buy=values['buy'], quant_sell=values['sell'])
         hits.append(f"量化买入 {values['buy']} 票")
     return feat
@@ -417,6 +426,7 @@ def replay(db, spec, progress, check, screen_cache=None):
             counts[field] += int(bool(ctx.get(field)))
         counts['dragon'] += int(any(type(k) is int and not v for k,v in ctx.items()))
         signals = [{} for _ in legs]
+        feature_cache = {}
         for j, (code, q) in enumerate(valid.items()):
             if j % 128 == 0:
                 check()
@@ -425,7 +435,7 @@ def replay(db, spec, progress, check, screen_cache=None):
                 hits = _filters(code, q, cond, ctx, flow_history)
                 if hits is False:
                     continue
-                feat = _match(cond,code,bars,hits,screen) if hits is not None else None
+                feat = _match(cond,code,bars,hits,screen,feature_cache) if hits is not None else None
                 if feat is None:
                     counts['missing'] += 1
                     missing[k] += 1
