@@ -29,6 +29,7 @@ from webui.parent_watchdog import start_parent_watchdog
 from webui.services.model_runtime import load_model_payload, loaded_model_info, run_prediction_payload
 from webui.services import futures_service, quant_radar_service, star_orbit_service
 from webui.services import license_service
+from utils.release_version import current_release_version
 from webui.services.app_update_service import UpdateCheckError, check_app_update
 from webui.services import stock_screener_service
 from webui.services import growth_research_service
@@ -436,6 +437,7 @@ def _desktop_response(page: str = "features") -> Response:
         active_page=page,
         page_title=webui_core.DESKTOP_PAGES[page]["title"],
         page_subtitle=webui_core.DESKTOP_PAGES[page]["subtitle"],
+        release_version=current_release_version(Path(webui_core.PROJECT_ROOT)) if page == "settings" else None,
         desktop_mode=webui_core.desktop_mode_enabled(),
         assistant_enabled=assistant_enabled,
     )

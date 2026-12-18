@@ -49,6 +49,10 @@ def test_desktop_binary_and_artifact_names_use_lumo_trade():
     assert cargo["package"]["name"] == "lumo_trade"
     assert package["name"] == "lumo-trade-desktop"
     assert version["artifact_template"].startswith("lumo_trade_v")
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    for manifest in (tauri, cargo["package"], package, lock, lock["packages"][""], version):
+        assert "version" not in manifest
+    assert "short_version" not in version
 
 
 def test_rust_desktop_process_helpers_are_platform_gated():

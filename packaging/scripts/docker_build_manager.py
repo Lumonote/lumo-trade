@@ -13,6 +13,9 @@ import platform
 import json
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from utils.release_version import current_release_version
+
 
 class DockerBuildManager:
     def __init__(self):
@@ -21,7 +24,7 @@ class DockerBuildManager:
         self.docker_dir = self.project_root / 'packaging' / 'docker'
         self.builds_dir = self.project_root / 'packaging' / 'builds'
         self.version_config = self.project_root / 'packaging' / 'version.json'
-        self.version = '1.0.0'
+        self.version = (current_release_version(self.project_root) or 'dev').removeprefix('v')
         self.artifact_template = 'Kronos_v{version}_{platform}_{timestamp}'
 
     def load_version_info(self):
@@ -29,7 +32,6 @@ class DockerBuildManager:
         try:
             if self.version_config.exists():
                 data = json.loads(self.version_config.read_text(encoding='utf-8'))
-                self.version = data.get('version', self.version)
                 self.artifact_template = data.get('artifact_template', self.artifact_template)
         except Exception:
             pass

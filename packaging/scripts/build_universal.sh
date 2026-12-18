@@ -7,7 +7,6 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VERSION_CONFIG="$PROJECT_ROOT/packaging/version.json"
 
 # 颜色定义
 RED='\033[0;31m'
@@ -139,24 +138,6 @@ detect_os() {
 CURRENT_OS=$(detect_os)
 echo -e "${BLUE}🖥️  当前操作系统: $CURRENT_OS${NC}"
 echo ""
-
-# 读取版本配置
-load_version_config() {
-    # 默认值
-    VERSION="1.0.0"
-    SHORT_VERSION="$VERSION"
-    CHANNEL="stable"
-    ARTIFACT_TEMPLATE="lumo_trade_v{version}_{platform}_{timestamp}"
-
-    # 使用Python解析版本配置（优先）
-    if [ -f "$VERSION_CONFIG" ] && [ -n "$PYTHON_CMD" ]; then
-        local info
-        info=$($PYTHON_CMD -c "import json,sys; p=json.load(open(r'$VERSION_CONFIG')); print(f\"{p.get('version','1.0.0')}|{p.get('short_version',p.get('version','1.0.0'))}|{p.get('channel','stable')}|{p.get('artifact_template','lumo_trade_v{version}_{platform}_{timestamp}')}\")" 2>/dev/null || true)
-        if [ -n "$info" ]; then
-            IFS='|' read -r VERSION SHORT_VERSION CHANNEL ARTIFACT_TEMPLATE <<< "$info"
-        fi
-    fi
-}
 
 # 清理函数
 clean_build() {
@@ -506,11 +487,9 @@ create_macos_dmg() {
     # 签名：有 Developer ID 走可公证的正式签名，否则 ad-hoc 回退（详见 codesign_macos_app）
     codesign_macos_app "$app_path"
 
-    # 版本号与 tauri.conf.json 保持一致
-    local version="1.0.0"
-    if [ -n "$PYTHON_CMD" ] && [ -f "$conf" ]; then
-        version="$("$PYTHON_CMD" -c "import json; print(json.load(open(r'$conf')).get('version','1.0.0'))" 2>/dev/null || echo '1.0.0')"
-    fi
+    # 读取构建时写入应用的实际版本，与 CI 的 DMG 命名一致。
+    local version
+    version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Contents/Info.plist") || return 1
 
     # 架构后缀，与 Tauri 命名一致（x86_64->x64, arm64->aarch64）
     local arch_suffix
