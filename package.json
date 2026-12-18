@@ -1,12 +1,11 @@
 {
   "name": "lumo-trade-desktop",
-  "version": "1.1.7",
   "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build"
+    "desktop:dev": "node packaging/scripts/desktop.mjs dev",
+    "desktop:build": "node packaging/scripts/desktop.mjs build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

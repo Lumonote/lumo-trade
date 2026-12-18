@@ -1327,8 +1327,7 @@
             </div>
             <div class="panel-body app-update-body">
               <div class="app-update-current">
-                <span>当前发布版本 <strong id="appUpdateCurrentVersion">读取中</strong></span>
-                <span>桌面安装包 <strong id="appUpdateBundleVersion">读取中</strong></span>
+                <span>当前版本 <strong id="appUpdateCurrentVersion">{{ release_version or "开发版" }}</strong></span>
               </div>
               <div class="actions app-update-actions">
                 <button id="appUpdateCheckBtn" class="button" type="button">检查更新</button>

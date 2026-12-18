@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import json
-import os
 import platform
 import re
 import ssl
-import subprocess
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
+
+from utils.release_version import current_release_version
 
 
 GITHUB_REPOSITORY = "Lumonote/lumo-trade"
@@ -30,48 +30,6 @@ class UpdateCheckError(RuntimeError):
 def parse_release_version(value: Any) -> tuple[int, int, int] | None:
     match = _VERSION_RE.fullmatch(str(value or "").strip())
     return tuple(int(part) for part in match.groups()) if match else None
-
-
-def _current_release_version(project_root: Path | None = None) -> str | None:
-    configured = str(os.environ.get("KRONOS_RELEASE_VERSION") or "").strip()
-    if configured:
-        return configured
-
-    if project_root is None:
-        return None
-    for args in (
-        ("describe", "--tags", "--exact-match", "HEAD"),
-        ("branch", "--show-current"),
-    ):
-        try:
-            result = subprocess.run(
-                ["git", *args],
-                cwd=project_root,
-                capture_output=True,
-                check=True,
-                text=True,
-                timeout=2,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        candidate = result.stdout.strip()
-        if parse_release_version(candidate):
-            return candidate
-    return None
-
-
-def _current_bundle_version(project_root: Path | None = None) -> str | None:
-    configured = str(os.environ.get("KRONOS_BUNDLE_VERSION") or "").strip()
-    if configured:
-        return configured
-    if project_root is None:
-        return None
-    try:
-        package = json.loads((project_root / "package.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
-        return None
-    version = str(package.get("version") or "").strip()
-    return version or None
 
 
 def _machine_architecture(machine: str) -> str:
@@ -241,7 +199,6 @@ def check_app_update(
     project_root: Path | None = None,
     *,
     current_version: str | None = None,
-    bundle_version: str | None = None,
     system: str | None = None,
     machine: str | None = None,
     opener: Callable[..., Any] | None = None,
@@ -253,8 +210,7 @@ def check_app_update(
     if latest_tuple is None:
         raise UpdateCheckError("GitHub Release 标签不是有效的语义版本号")
 
-    current_version = current_version or _current_release_version(project_root)
-    bundle_version = bundle_version or _current_bundle_version(project_root)
+    current_version = current_version or current_release_version(project_root)
     current_tuple = parse_release_version(current_version)
     installers = _release_installers(
         release.get("assets"),
@@ -268,7 +224,6 @@ def check_app_update(
         "success": True,
         "repository": GITHUB_REPOSITORY,
         "current_version": current_version or "unknown",
-        "bundle_version": bundle_version or "unknown",
         "latest_version": latest_version,
         "published_at": published_at,
         "release_url": release_url,

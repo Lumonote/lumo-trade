@@ -15,7 +15,7 @@ on:
     # 所有分支都构建：main 出正式包，其余分支出测试包。
     branches: ["**"]
     # tag 触发正式发布。glob 是否区分大小写官方没写，所以 v* / V* 都列上。
-    # 约定仍是用小写 v（如 v2.1.9）；V* 只是兜底，防止又出现「打了 tag 却什么
+    # 约定仍是用小写 v；V* 只是兜底，防止又出现「打了 tag 却什么
     # 都没发生」。注意 tag 的 glob 与 release job 的 startsWith 是两处独立判断，
     # 必须都通过才会真正发布。
     tags: ["v*", "V*"]
@@ -105,6 +105,8 @@ jobs:
             artifact-glob: "src-tauri/target/release/bundle/nsis/*.exe src-tauri/target/release/bundle/msi/*.msi"
 
     env:
+      # 后端和桌面安装包使用同一发布标签。
+      KRONOS_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       # 非 main、非 tag 的分支推送 = 测试包；main / v* tag = 正式包。
       # PR 事件 ref_name 是 "<n>/merge"，同样落进 test。
       PACKAGE_KIND: ${{ (github.ref_type == 'tag' || github.ref_name == 'main') && 'release' || 'test' }}
@@ -113,6 +115,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-tags: true
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -154,7 +158,6 @@ jobs:
         env:
           KRONOS_BACKEND_BUNDLE_MODE: lite
           KRONOS_WEB_SERVER: robyn
-          KRONOS_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
       # WiX Toolset v3 的 light.exe 依赖 Windows 的 VBSCRIPT 可选功能，
       # 缺失时的报错正是「failed to run light.exe」（Tauri 官方文档明确记载）。
@@ -286,7 +289,7 @@ jobs:
   #     （git cat-file a9e6809:.github/workflows/build.yml → Not a valid object）。
   #   · 真正会拦人的是 on.push.tags 的 glob（"v*"）：它的匹配规则官方没写
   #     是否区分大小写，所以在 on.push.tags 里 v* 和 V* 都列了，双保险。
-  # 约定：tag 使用小写 v + 发布版本号（如 v2.1.9）；package.json 的 bundle 版本独立维护。
+  # 约定：tag 使用小写 v + 发布版本号，桌面安装包使用同一版本。
   release:
     name: Publish release
     needs: build

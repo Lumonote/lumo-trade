@@ -50,6 +50,17 @@ def test_robyn_route_manifest_contains_native_routes(robyn_module):
     assert manifest == native_manifest
 
 
+def test_settings_shows_local_release_before_checking_github(robyn_module, monkeypatch):
+    from robyn.testing import TestClient
+
+    monkeypatch.setenv("KRONOS_RELEASE_VERSION", "v3.4.5")
+    with TestClient(robyn_module.app) as client:
+        page = client.get("/desktop/settings")
+    assert page.status_code == 200
+    assert 'id="appUpdateCurrentVersion">v3.4.5</strong>' in page.text
+    assert "appUpdateBundleVersion" not in page.text
+
+
 def test_agent_query_api_and_llm_gated_page_panel(robyn_module, monkeypatch):
     from robyn.testing import TestClient
 

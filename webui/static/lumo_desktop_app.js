@@ -293,8 +293,7 @@ async function loadSettings(){const t=await fetchJson("/api/settings");return $(
     appUpdateStatus.textContent="正在读取 GitHub 最新正式版本…";
     try{
       const result=await fetchJson("/api/app-update",{timeout:15000});
-      $("#appUpdateCurrentVersion").textContent=result.current_version||"未知";
-      $("#appUpdateBundleVersion").textContent=result.bundle_version||"未知";
+      $("#appUpdateCurrentVersion").textContent=result.current_version_known?result.current_version:"开发版";
       $("#appUpdateMeta").textContent=result.update_available?"有新版本":result.current_is_newer_than_release?"开发版本":"检查完成";
       const releaseLink=appUpdateSafeLink(result.release_url);
       if(releaseLink)$("#appUpdateReleaseLink").href=releaseLink;
