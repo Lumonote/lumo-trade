@@ -275,33 +275,33 @@
 
   // ---------- 列定义 ----------
   var COLUMNS = [
-    { key: 'code', label: '代码', cls: 'scr-col-code' },
-    { key: 'name', label: '名称', cls: 'scr-col-name' },
+    { key: 'code', label: '代码', cls: 'scr-col-code', sort: true },
+    { key: 'name', label: '名称', cls: 'scr-col-name', sort: true },
     { key: 'price', label: '现价', fmt: function (v) { return fmtNum(v, 2); }, num: true },
     { key: 'change_pct', label: '今日%', fmt: fmtPct, num: true },
-    { key: 'ma20_dev', label: 'MA20偏离%', fmt: fmtPct, num: true, sort: true },
-    { key: 'ret5', label: '5日%', fmt: fmtPct, num: true, sort: true },
-    { key: 'ret20', label: '20日%', fmt: fmtPct, num: true, sort: true },
-    { key: 'ret60', label: '60日%', fmt: fmtPct, num: true, sort: true },
-    { key: 'vol_energy', label: '5/60日量倍', fmt: fmtX, num: true, sort: true },
-    { key: 'vol_ratio', label: '日K量倍', fmt: fmtX, num: true, sort: true },
-    { key: 'vol_step', label: '量能环比', fmt: fmtX, num: true, sort: true },
+    { key: 'ma20_dev', label: 'MA20偏离%', fmt: fmtPct, num: true },
+    { key: 'ret5', label: '5日%', fmt: fmtPct, num: true },
+    { key: 'ret20', label: '20日%', fmt: fmtPct, num: true },
+    { key: 'ret60', label: '60日%', fmt: fmtPct, num: true },
+    { key: 'vol_energy', label: '5/60日量倍', fmt: fmtX, num: true },
+    { key: 'vol_ratio', label: '日K量倍', fmt: fmtX, num: true },
+    { key: 'vol_step', label: '量能环比', fmt: fmtX, num: true },
     { key: 'vol_peak_ratio', label: '峰倍比', fmt: fmtX, num: true },
-    { key: 'turnover', label: '换手%', fmt: function (v) { return fmtNum(v, 1); }, num: true, sort: true },
-    { key: 'amount_ma5_yi', label: '5日均额(亿)', fmt: function (v) { return fmtNum(v, 2); }, num: true, sort: true },
-    { key: 'limit_up_20', label: '20日涨停', fmt: fmtInt, num: true, sort: true },
+    { key: 'turnover', label: '换手%', fmt: function (v) { return fmtNum(v, 1); }, num: true },
+    { key: 'amount_ma5_yi', label: '5日均额(亿)', fmt: function (v) { return fmtNum(v, 2); }, num: true },
+    { key: 'limit_up_20', label: '20日涨停', fmt: fmtInt, num: true },
     { key: 'dist_pct', label: '距线%', fmt: fmtPct, num: true },
     { key: 'touch_pct', label: '触线%', fmt: fmtPct, num: true },
-    { key: 'main_net_wan', label: '主力净流入', fmt: fmtMoney, num: true, sort: true },
-    { key: 'hits', label: '命中条件', cls: 'screener-hits' },
+    { key: 'main_net_wan', label: '主力净流入', fmt: fmtMoney, num: true },
+    { key: 'hits', label: '命中条件', cls: 'screener-hits', sort: true },
     { key: '__ops', label: '操作', cls: 'capital-actions-col' }
   ];
   // 仅启用牛股挖掘时追加(资金流面板口径,截至最近收盘日),插在 60日% 之后
   var BULL_COLUMNS = [
-    { key: 'ambush_score', label: '承接分位', fmt: fmtInt, num: true, sort: true, csv: '逆势承接分位(档内,0-100)' },
-    { key: 'pos60', label: '60日位置%', fmt: fmtInt, num: true, sort: true, csv: '60日区间位置%' },
-    { key: 'dip60', label: '跌日主力%', fmt: function (v) { return fmtNum(v, 1); }, num: true, sort: true, csv: '下跌日主力净占比%(60日)' },
-    { key: 'elasticity', label: '日波动%', fmt: function (v) { return fmtNum(v, 2); }, num: true, sort: true, csv: '日波动%(60日)' }
+    { key: 'ambush_score', label: '承接分位', fmt: fmtInt, num: true, csv: '逆势承接分位(档内,0-100)' },
+    { key: 'pos60', label: '60日位置%', fmt: fmtInt, num: true, csv: '60日区间位置%' },
+    { key: 'dip60', label: '跌日主力%', fmt: function (v) { return fmtNum(v, 1); }, num: true, csv: '下跌日主力净占比%(60日)' },
+    { key: 'elasticity', label: '日波动%', fmt: function (v) { return fmtNum(v, 2); }, num: true, csv: '日波动%(60日)' }
   ];
   function bullApplied() {
     return !!state.payload && (state.payload.applied || []).indexOf('bull') >= 0;
@@ -338,6 +338,21 @@
     return col.fmt ? col.fmt(raw) : esc(raw == null || raw === '' ? '--' : raw);
   }
 
+  var textOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+  function isTextColumn(key) {
+    return key === 'code' || key === 'name';
+  }
+  function sortValue(row, key) {
+    var value = row[key];
+    if (isTextColumn(key)) return value == null ? null : String(value).trim() || null;
+    if (key === 'hits') return Array.isArray(value) ? value.length : null;
+    return isNum(value) ? value : null;
+  }
+  function nextDirection(key) {
+    if (state.sortKey === key) return -state.sortDir;
+    return isTextColumn(key) ? 1 : -1;
+  }
+
   function rowsForView() {
     var rows = ((state.payload || {}).stocks || []).slice();
     var q = state.query.trim().toLowerCase();
@@ -351,34 +366,38 @@
       var key = state.sortKey;
       var dir = state.sortDir;
       rows.sort(function (a, b) {
-        var va = a[key];
-        var vb = b[key];
-        var na = isNum(va);
-        var nb = isNum(vb);
-        if (!na && !nb) return 0;
-        if (!na) return 1;   // 缺值恒定沉底
-        if (!nb) return -1;
-        return (va - vb) * dir;
+        var va = sortValue(a, key);
+        var vb = sortValue(b, key);
+        // 升降序都把缺值放在末尾。同值保留服务端返回的先后顺序。
+        if (va === null || vb === null) return (va === null) - (vb === null);
+        return (isTextColumn(key) ? textOrder.compare(va, vb) : va - vb) * dir;
       });
     }
     return rows;
   }
 
   function headHtml() {
-    return '<thead><tr><th class="scr-col-idx">#</th>' + columns().map(function (col) {
+    return '<thead><tr><th scope="col" class="scr-col-idx">#</th>' + columns().map(function (col) {
       var cls = col.cls || '';
       var attrs = '';
-      if (col.sort) {
+      var label = esc(col.label);
+      if (col.num || col.sort) {
+        var active = state.sortKey === col.key;
+        var dir = active ? state.sortDir : 0;
         cls += ' sortable-col';
         attrs = ' data-scr-sort="' + col.key + '"';
-        if (state.sortKey === col.key) {
+        attrs += ' aria-sort="' + (dir === 1 ? 'ascending' : dir === -1 ? 'descending' : 'none') + '"';
+        if (active) {
           cls += ' sorted';
-          attrs += ' data-dir="' + state.sortDir + '"';
+          attrs += ' data-dir="' + dir + '"';
         }
+        var title = '按' + label + (col.key === 'hits' ? '数量' : '') +
+          (nextDirection(col.key) === 1 ? '升序' : '降序') + '排列';
+        label = '<button type="button" class="scr-sort-btn" title="' + title + '">' + label +
+          '<span aria-hidden="true">' + (dir === 1 ? '↑' : dir === -1 ? '↓' : '↕') + '</span></button>';
       }
       if (col.num) cls += ' scr-num';
-      var mark = state.sortKey === col.key ? (state.sortDir === -1 ? ' ▼' : ' ▲') : '';
-      return '<th class="' + cls + '"' + attrs + '>' + esc(col.label) + mark + '</th>';
+      return '<th scope="col" class="' + cls + '"' + attrs + '>' + label + '</th>';
     }).join('') + '</tr></thead>';
   }
 
@@ -412,6 +431,9 @@
         bits.push('返回前 ' + payload.returned + ' 只');
       }
       if (state.query) bits.push('筛选后 ' + rows.length + ' 只');
+      if (state.sortKey && rows.length && sortValue(rows[0], state.sortKey) === null) {
+        bits.push('排序列暂无有效数据');
+      }
       var t = payload.timings || {};
       if (t.total_ms) bits.push((t.total_ms / 1000).toFixed(1) + 's');
       if (t.kline_cache_hits) bits.push('日K缓存命中 ' + t.kline_cache_hits);
@@ -519,7 +541,8 @@
       }
       state.payload = payload;
       state.page = 1;
-      state.sortKey = '';
+      state.sortKey = selVal('scrSort') || 'main_net_wan';
+      state.sortDir = -1;
       render();
       var secs = payload.timings && payload.timings.total_ms
         ? (payload.timings.total_ms / 1000).toFixed(1) + 's' : '';
@@ -654,7 +677,13 @@
       });
     });
     var resetBtn = $('scrResetBtn');
-    if (resetBtn) resetBtn.addEventListener('click', resetAll);
+    if (resetBtn) resetBtn.addEventListener('click', function () {
+      resetAll();
+      if (!$('scrResearch')) {
+        state.page = 1;
+        render();
+      }
+    });
     var exportBtn = $('scrExportCsv');
     if (exportBtn) exportBtn.addEventListener('click', exportCsv);
 
@@ -673,6 +702,17 @@
 
     var table = $('scrResultTable');
     if (table) {
+      function sortResults(key, direction) {
+        state.sortKey = key;
+        state.sortDir = direction;
+        state.page = 1;
+        render();
+        table.scrollTop = 0;
+      }
+      var sort = $('scrSort');
+      if (sort && !$('scrResearch')) sort.addEventListener('change', function () {
+        if (state.payload) sortResults(sort.value, -1);
+      });
       table.addEventListener('click', async function (ev) {
         var pageBtn = ev.target.closest ? ev.target.closest('[data-scr-page]') : null;
         if (pageBtn && !pageBtn.disabled) {
@@ -683,14 +723,10 @@
         var sortTh = ev.target.closest ? ev.target.closest('[data-scr-sort]') : null;
         if (sortTh) {
           var key = sortTh.dataset.scrSort;
-          if (state.sortKey === key) {
-            state.sortDir = state.sortDir === -1 ? 1 : -1;
-          } else {
-            state.sortKey = key;
-            state.sortDir = -1;
-          }
-          state.page = 1;
-          render();
+          sortResults(key, nextDirection(key));
+          // 重绘会替换原按钮，保留键盘焦点以便连续切换方向。
+          var button = table.querySelector('th.sorted .scr-sort-btn');
+          if (button) button.focus({ preventScroll: true });
           return;
         }
         var addBtn = ev.target.closest ? ev.target.closest('[data-scr-add]') : null;

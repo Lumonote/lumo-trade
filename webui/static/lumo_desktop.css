@@ -7447,7 +7447,15 @@ body[data-page="market_cloud"] .mc-empty {
   white-space: normal; overflow-wrap: anywhere; line-height: 1.5; border-radius: 8px;
 }
 .scr-result-table th { position: sticky; top: 0; z-index: 2; background: #f1f5f9; }
-.scr-result-table th.sortable-col { cursor: pointer; user-select: none; }
+.scr-result-table th.sortable-col { padding: 0; cursor: pointer; user-select: none; }
+.scr-result-table .scr-sort-btn {
+  display: block; width: 100%; padding: 7px 9px; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: inherit; white-space: nowrap; cursor: pointer;
+}
+.scr-result-table .scr-sort-btn span { margin-left: 4px; color: var(--muted); }
+.scr-result-table .scr-sort-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.scr-result-table th.sorted .scr-sort-btn span,
+.scr-result-table .scr-sort-btn:hover span { color: var(--blue); }
 .scr-result-table th.sortable-col:hover { background: #e2e8f0; color: var(--ink); }
 .scr-result-table th.sorted { color: var(--blue-dark); background: #e7eefc; }
 .scr-result-table td.scr-num { text-align: right; font-variant-numeric: tabular-nums; }
