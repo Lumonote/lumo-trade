@@ -45,7 +45,7 @@ class Element {
   setAttribute(key, value) {this.properties[key] = value;}
   getAttribute(key) {return this.properties[key];}
   addEventListener(type, fn) {(this.listeners[type] ||= []).push(fn);}
-  async fire(type = 'click') {for (const fn of this.listeners[type] || []) await fn({target: this});}
+  async fire(type = 'click', target = this) {for (const fn of this.listeners[type] || []) await fn({target});}
   querySelector() {return this.input || null;}
   closest(selector) {return selector === '#scrAdv' && this.properties.type === 'number' && !this.dataset.scrParam ? elements.scrAdv : null;}
   setCustomValidity(message) {this.validationMessage = message;}
@@ -223,6 +223,74 @@ const run = () => elements.scrRunBtn.fire();
   response = {ok: true, stocks: [], funnel: [{dimension: 'bull', before: 4, after: 0, missing: 4}]};
   await bull('ambush_aggressive').fire();
   assert(elements.scrResultTable.innerHTML.includes('牛股挖掘数据不足'));
+
+  // ---- 结果表头委托点击：按原始数据排序，搜索、分页共用同一顺序 ----
+  await elements.scrResetBtn.fire();
+  const table = elements.scrResultTable;
+  const codes = () => [...table.innerHTML.matchAll(/data-scr-row="([^"]+)"/g)].map(m => m[1]);
+  const headers = () => [...table.innerHTML.matchAll(/<th\b[^>]*>/g)].map(m => attrs(m[0]));
+  const click = (key, value) => table.fire('click', {
+    closest: selector => selector === '[data-scr-' + key + ']' ?
+      new Element('', {['data-scr-' + key]: value}) : null
+  });
+  async function sort(key, direction) {
+    const header = () => headers().find(h => h['data-scr-sort'] === key);
+    assert(header(), key + ' 列应可点击排序');
+    await click('sort', key);
+    assert.equal(header()['aria-sort'], direction);
+    assert.equal(headers().filter(h => ['ascending', 'descending'].includes(h['aria-sort'])).length, 1);
+  }
+  response = {ok: true, stocks: [
+    {code: '600002', name: '西部', price: 2, change_pct: 0, hits: ['A']},
+    {code: '000003', name: '中部', price: null, change_pct: -2, hits: ['A', 'B', 'C']},
+    {code: '600001', name: '东部', price: 10, change_pct: 3, hits: ['A', 'B']},
+    {code: '000001', name: '安达', price: 8, change_pct: null, hits: []}
+  ]};
+  await run();
+  const beforeSort = requests.length;
+  assert.deepEqual(headers().filter(h => !h['data-scr-sort']).map(h => h.class.trim()),
+    ['scr-col-idx', 'capital-actions-col'], '仅序号和操作列不排序');
+  await sort('touch_pct', 'descending');
+  assert(elements.scrResultMeta.textContent.includes('排序列暂无有效数据'));
+  assert.deepEqual(codes(), ['600002', '000003', '600001', '000001'], '整列缺失时保留原始顺序');
+  await sort('price', 'descending');
+  assert(!elements.scrResultMeta.textContent.includes('排序列暂无有效数据'));
+  assert.deepEqual(codes(), ['600001', '000001', '600002', '000003']);
+  await sort('price', 'ascending');
+  assert.deepEqual(codes(), ['600002', '000001', '600001', '000003']);
+  await sort('change_pct', 'descending');
+  assert.deepEqual(codes(), ['600001', '600002', '000003', '000001']);
+  await sort('change_pct', 'ascending');
+  assert.deepEqual(codes(), ['000003', '600002', '600001', '000001']);
+  await sort('code', 'ascending');
+  assert.deepEqual(codes(), ['000001', '000003', '600001', '600002']);
+  await sort('name', 'ascending');
+  assert.deepEqual(codes(), ['000001', '600001', '600002', '000003']);
+  await sort('hits', 'descending');
+  assert.deepEqual(codes(), ['000003', '600001', '600002', '000001']);
+  elements.scrSort.value = 'change_pct';
+  await elements.scrSort.fire('change');
+  assert.deepEqual(codes(), ['600001', '600002', '000003', '000001'], '下拉排序对当前结果立即生效');
+  await sort('change_pct', 'ascending');
+  assert.deepEqual(codes(), ['000003', '600002', '600001', '000001']);
+  assert.equal(requests.length, beforeSort, '点击表头不应重新选股');
+
+  response = {ok: true, stocks: Array.from({length: 32}, (_, i) => ({
+    code: String(600000 + i), name: i % 10 === 0 ? '样本' : '其他', price: i + 1
+  }))};
+  await run();
+  elements.scrPageSize.value = '30';
+  await elements.scrPageSize.fire('change');
+  await click('page', '2');
+  assert.deepEqual(codes(), ['600030', '600031']);
+  await sort('price', 'descending');
+  assert.equal(codes().length, 30);
+  assert.equal(codes()[0], '600031', '跨页排序回到第一页');
+  await click('page', '2');
+  assert.deepEqual(codes(), ['600001', '600000']);
+  elements.scrSearch.value = '样本';
+  await elements.scrSearch.fire('input');
+  assert.deepEqual(codes(), ['600030', '600020', '600010', '600000'], '搜索保留排序');
 })().catch(error => {console.error(error); process.exitCode = 1;});
 '''
     result = subprocess.run([shutil.which("node"), "-e", script],
