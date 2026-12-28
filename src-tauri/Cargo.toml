@@ -3,7 +3,7 @@ name = "lumo_trade"
 publish = false
 description = "Lumo Trade desktop shell"
 authors = ["Lumo Trade"]
-license = "MIT"
+license-file = "../LICENSE"
 edition = "2021"
 
 [build-dependencies]

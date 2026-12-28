@@ -1,7 +1,7 @@
 {
   "name": "lumo-trade-desktop",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
     "desktop:dev": "node packaging/scripts/desktop.mjs dev",

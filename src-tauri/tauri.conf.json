@@ -45,6 +45,8 @@
       "../assets/lumo_ai_stock.ico"
     ],
     "resources": {
+      "../LICENSE": "LICENSE",
+      "../LICENSE-Kronos": "LICENSE-Kronos",
       "../packaging/backend/lumo_webui_backend": "packaging/backend/lumo_webui_backend",
       "../webui/templates": "webui/templates",
       "../webui/static": "webui/static",

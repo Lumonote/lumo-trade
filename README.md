@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/Lumonote/lumo-trade/actions/workflows/build.yml"><img src="https://github.com/Lumonote/lumo-trade/actions/workflows/build.yml/badge.svg" alt="Build status"></a>
-    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-blue" alt="License: MITNC-1.0"></a>
     <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"></a>
     <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black" alt="Tauri 2"></a>
     <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-local--first-003B57?logo=sqlite&logoColor=white" alt="SQLite"></a>
@@ -377,7 +377,7 @@ python scripts/check_market_regressions.py
 
 ## 友链
 
-本项目认可并链接 [LINUX DO](https://linux.do/) —— 新的理想型社区，项目的开源推广与交流也在这里进行。
+欢迎在 [LINUX DO](https://linux.do/) 社区交流 Lumo Trade 的使用经验。
 
 ## 捐赠一点 token
 
@@ -393,8 +393,10 @@ Lumo Trade 是靠 token 喂大的——每一次个股深研、每一轮多空�
 
 ## 许可
 
-本项目以 [MIT License](LICENSE) 发布。底层 Kronos 模型与论文信息请参阅 [Kronos](https://github.com/shiyu-coder/Kronos) 和 [arXiv:2508.02739](https://arxiv.org/abs/2508.02739)。
+Lumo Trade 中由 Lumonote 持有版权的部分采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，属于源码可见许可。该许可不向 Anthropic 及第 2(a) 条列明的相关主体授权。独立用户为自身目的使用工具的条件见第 2(c) 条。再分发时须保留版权声明、许可声明和第 2 条限制。
+
+来自 [Kronos](https://github.com/shiyu-coder/Kronos) 的原始代码沿用 [ShiYu 的 MIT 许可](LICENSE-Kronos)，模型论文见 [arXiv:2508.02739](https://arxiv.org/abs/2508.02739)。[Three.js](webui/static/vendor/three-r180/LICENSE) 等第三方组件保留各自的许可。
 
 ## 免责声明
 
-Lumo Trade 是用于数据分析、策略研究和模拟复盘的开源软件，不是持牌证券投资咨询服务。行情、资金、评分、回测、形态相似度、主力/控盘代理指标和 AI 解读不代表未来收益，也不构成投资建议。真实交易前请独立核验数据、流动性、滑点、交易成本和适当性风险。
+Lumo Trade 用于数据分析、策略研究和模拟复盘，不提供持牌证券投资咨询服务。行情、资金、评分、回测、形态相似度、主力/控盘代理指标和 AI 解读不代表未来收益，也不构成投资建议。真实交易前请独立核验数据、流动性、滑点、交易成本和适当性风险。
