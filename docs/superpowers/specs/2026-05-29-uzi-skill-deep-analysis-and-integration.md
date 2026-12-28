@@ -1,6 +1,6 @@
 # UZI-Skill 深度分析 × kronos_ultra 融合优化建议
 
-- **作者**：Claude Code（OpenClawd 协助）
+- **作者**：palmer
 - **日期**：2026-05-29
 - **状态**：Research + Advisory（待用户复审，未实施）
 - **研究对象**：[`wbh604/UZI-Skill`](https://github.com/wbh604/UZI-Skill) · v3.5.0 · MIT · ⭐1,816 / 🍴278（截至 2026-05-29）

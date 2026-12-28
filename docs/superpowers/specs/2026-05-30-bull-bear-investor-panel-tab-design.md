@@ -1,6 +1,6 @@
 # 多空评审团 Tab — 设计 spec
 
-- **作者**：Claude Code（OpenClawd 协助）
+- **作者**：palmer
 - **日期**：2026-05-30
 - **状态**：Design（待用户复审 → 转 writing-plans）
 - **来源**：[`2026-05-29-uzi-skill-deep-analysis-and-integration.md`](2026-05-29-uzi-skill-deep-analysis-and-integration.md) 的 P0-A / P0-B / P1-A 收口为一个垂直切片

@@ -1,6 +1,6 @@
 # 个股深度挖掘设计稿（主力 / 量化 / 机构持仓 / 控盘度）
 
-- **作者**: OpenClawd（Claude Code 协助）
+- **作者**: palmer
 - **日期**: 2026-05-28
 - **状态**: Draft（待用户复审）
 - **关联代码**: `webui/templates/desktop.html` / `webui/services/stock_suite_service.py` /

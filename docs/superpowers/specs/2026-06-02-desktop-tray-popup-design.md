@@ -1,6 +1,6 @@
 # 桌面端 系统托盘图标 + 富弹窗 设计稿（跨平台 macOS / Windows）
 
-- **作者**: OpenClawd（Claude Code 协助）
+- **作者**: palmer
 - **日期**: 2026-06-02
 - **状态**: Draft（待用户复审）
 - **关联代码**: `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` /

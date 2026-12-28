@@ -16,7 +16,7 @@
 | 产物交付 | 分支 push→Actions Artifacts；push `v*` tag→GitHub Release | Artifacts 会过期，Release 便于分发 |
 | 测试包 | 非 main、非 tag 的分支 push 也构建，产物名带 `-test`、保留 7 天 | 每个分支推上去都能拿到可下载的测试包 |
 | 数据目录常量 | 统一到 `com.lumo.trade` | 与 `tauri.conf.json` identifier 一致，且避开 Tauri 对 `.app` 结尾 bundle id 的告警 |
-| 分支创建 | 由 Claude 执行 `git checkout -b V2.1.4` | 用户明确要求 |
+| 分支创建 | 执行 `git checkout -b V2.1.4` | 用户明确要求 |
 
 ## 一、修复项
 

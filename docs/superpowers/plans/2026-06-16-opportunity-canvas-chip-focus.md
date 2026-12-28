@@ -195,9 +195,7 @@ Run(后台):`cd webui && python run.py`(或项目既有启动方式),浏览器�
 
 ```bash
 git add webui/static/kronos_desktop_app.js webui/static/kronos_desktop.css
-git commit -m "feat(opportunity): 画布关系芯片点击定位 + 居中适配节点及邻居自动缩放
-
-Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
+git commit -m "feat(opportunity): 画布关系芯片点击定位 + 居中适配节点及邻居自动缩放"
 ```
 
 ---

@@ -228,7 +228,7 @@ INFO: 使用 Python: C:\Users\[用户名]\AppData\Local\Kronos\venv\Scripts\pyth
 
 - **修复版本**: V1.0+
 - **修复日期**: 2025-11-06
-- **修复人员**: Claude Code
+- **修复人员**: palmer
 - **验证状态**: ⏳ 待用户验证
 
 ## 下一步行动

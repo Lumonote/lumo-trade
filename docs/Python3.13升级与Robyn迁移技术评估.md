@@ -2,7 +2,7 @@
 
 > 评估日期:2026-05-19
 > 评估范围:Kronos 项目整体 Python 版本升级 + WebUI 框架(Flask → Robyn)迁移
-> 评估人:Claude (Opus 4.7)
+> 评估人:palmer
 
 ---
 
