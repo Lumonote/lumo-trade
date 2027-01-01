@@ -1,5 +1,9 @@
 numpy>=2.1.0
 pandas>=2.2.3
+# 本地策略复核的截面排序、梯度提升和单线程回放
+scipy>=1.11
+scikit-learn>=1.5
+threadpoolctl>=3.1
 pytz>=2022.1
 # PyTorch wheels: Linux / Windows / macOS Apple-Silicon(arm64) 均有 torch>=2.5 官方包；
 # Intel macOS(x86_64) 自 torch 2.3 起不再发布 wheel，且 Python 3.13 没有任何 torch 包。

@@ -247,9 +247,9 @@ def _source_rows(db, day):
 
 
 class History:
-    def __init__(self, db, first, last, check):
+    def __init__(self, db, first, last, check, *, official_only=False):
         self.db = db
-        self.extras = _bars(db, first, last, check)
+        self.extras = {} if official_only else _bars(db, first, last, check)
         self.units = defaultdict(Counter)
         self.industry = {}
         self.last_price = {}
@@ -262,13 +262,13 @@ class History:
             AND updated_at IS NOT NULL ORDER BY updated_at,trade_date''', (last,)))
         self.label = next(self.labels, None)
 
-    def read(self, day, cutoff):
+    def read(self, day, cutoff, *, inputs=None):
         while self.label and self.label[3] < cutoff:
             code, label, asof, _ = self.label
             if self.industry.get(code, ('', ''))[0] <= asof <= day:
                 self.industry[code] = asof, label
             self.label = next(self.labels, None)
-        flows, bars = _source_rows(self.db, day)
+        flows, bars = inputs if inputs is not None else _source_rows(self.db, day)
         limits = _raw(self.db, 'market_limits_v1', 'day:'+day, {})
         events = {e.get('ts_code'): e for e in limits.get('events', []) if e.get('date') == day}
         quotes, extra = {}, self.extras.pop(day, {})
@@ -315,7 +315,10 @@ class History:
             rows = extra.get(code, [])
             if event:
                 rows.append((event.get('open'), event.get('high'), event.get('low'), event.get('close'), None, 0))
-            history.append(_merge_bar(day, px, b, rows, self.units[code]))
+            bar = _merge_bar(day, px, b, rows, self.units[code])
+            history.append(bar)
+            q.open, q.high, q.low, q.volume = (bar[k] for k in ('open', 'high', 'low', 'volume'))
+            q.industry = self.industry.get(code, ('', ''))[1]
             if len(history) > 120:
                 history.pop(0)
         for code in self.previous.keys() - quotes.keys():

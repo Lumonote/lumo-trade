@@ -210,6 +210,12 @@ function syncFollowControls() {
   const screens=fields.portfolio_enabled.checked || fields.screener_enabled.checked;
   $("#autoFollowScreenOptions").hidden=!screens;
   fields.screen_limit.disabled=!screens;
+  const plan=fields.portfolio_id.selectedOptions[0]?.dataset;
+  const active=fields.portfolio_enabled.checked && !!plan?.summary;
+  $("#autoFollowPlanMeta").textContent=active?plan.summary:"";
+  const onlyPlan=active && !fields.opportunity_enabled.checked && !fields.screener_enabled.checked;
+  fields.price_type.disabled=fields.hold_days.disabled=onlyPlan;
+  fields.screen_sort.disabled=onlyPlan && !!plan.sort;
 }
 
 function selectFollowPlan(select,id) {
@@ -227,15 +233,27 @@ async function loadFollowPlans() {
     });
     const selected=select.value;
     select.replaceChildren(new Option("请选择投资组合",""));
-    for(const [label,plans] of [["我的组合",data.plans],["内置组合",data.builtins]]){
+    for(const [label,plans] of [["我的组合",data.plans],["内置组合",data.builtins],["策略模板",data.templates]]){
       if(!plans?.length)continue;
       const group=document.createElement("optgroup");
       group.label=label;
-      plans.forEach(plan=>group.append(new Option(plan.name,plan.id)));
+      plans.forEach(plan=>{
+        const option=new Option(plan.name,plan.id);
+        if(plan.execution!=="legacy"){
+          const p={...data.policy_defaults,...plan.policy};
+          const price=p.price_type==="open"?"开盘":"收盘";
+          const legs=plan.legs.map(leg=>`${leg.name} ${leg.weight}% · ${leg.period}日`).join("，");
+          const modes={dynamic:"动态配置",equal:"等权",risk:"风险平衡",fixed:"固定权重"};
+          option.dataset.sort=plan.sort||"";
+          option.dataset.summary=`${modes[p.allocation]||"组合"} · 次日${price}买入 · 最多${p.max_positions}只 · 每日最多${p.daily_limit}只 · ${plan.sort?"使用已存排序":"使用下方排序"}。基础配置为${legs}。到期按${price}价退出，触发止损或止盈后下一交易日开盘退出。`;
+        }
+        group.append(option);
+      });
       select.append(group);
     }
     select.dataset.loaded="1";
     selectFollowPlan(select,selected);
+    syncFollowControls();
   }catch(error){
     select.options[0].textContent="组合读取失败，请刷新页面";
   }

@@ -21,6 +21,14 @@ class Quote:
     valid: bool
     streak: int = 0
     turnover: float | None = None
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    volume: float | None = None
+    industry: str = ''
+    theme: str = ''
+    returns: tuple[float, ...] = ()
+    atr: float | None = None
 
 
 class Stats:

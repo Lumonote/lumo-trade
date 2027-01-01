@@ -408,10 +408,87 @@
         {% endif %}
 
 
+        {% macro cycle_research_panel() %}
+        <details class="panel" id="cycleResearch" style="scroll-margin-top:110px">
+          <summary class="panel-header" style="cursor:pointer;flex-wrap:wrap">
+            <span class="panel-title">跨周期组合复核</span>
+            <span class="panel-meta" data-cycle-caption>历史研究 · 展开复核 ▾</span>
+          </summary>
+          <div class="panel-body grid" style="grid-template-columns:minmax(0,1fr);gap:12px">
+            <div class="actions" style="margin-top:0">
+              <select class="canvas-date-select" style="width:auto" aria-label="复核年度" data-cycle-year disabled></select>
+              <select class="canvas-date-select" style="width:auto" aria-label="研究方案" data-cycle-plan disabled></select>
+              <button type="button" class="button secondary compact" data-cycle-refresh>重新读取</button>
+            </div>
+            <div class="panel-meta" role="status" data-cycle-status></div>
+            <div class="grid" style="grid-template-columns:minmax(0,1fr);gap:10px" data-cycle-body hidden>
+              <div class="table-wrap">
+                <table class="comparison-table" aria-label="年度历史表现">
+                  <thead><tr><th>方案</th><th>平仓数</th><th>胜率</th><th>收益率</th><th>最大回撤</th><th>期末资金（元）</th><th>资金利用率</th></tr></thead>
+                  <tbody data-cycle-annual></tbody>
+                </table>
+              </div>
+              <div class="panel-meta" data-cycle-delta hidden></div>
+              <div class="actions" style="margin-top:4px">
+                <select class="canvas-date-select" style="width:auto" aria-label="历史信号日" data-cycle-date></select>
+                <button type="button" class="button secondary compact" data-cycle-prev>上个有信号日</button>
+                <select class="canvas-date-select" style="width:auto" aria-label="按策略查看候选" data-cycle-style></select>
+              </div>
+              <div data-cycle-market class="panel-meta"></div>
+              <div data-cycle-rules class="panel-meta"></div>
+              <div data-cycle-list></div>
+              <div class="panel-meta">按空仓情景取组合前 5 只作为观察池，最多同时持有 5 只。预算、已有持仓与成交条件会影响实际买入。</div>
+              <details class="panel-meta">
+                <summary style="cursor:pointer">相对评分的计算口径 · 分值不代表上涨概率</summary>
+                评分以信号日的有效股票池为参照。20 日低波动、经风险调整的趋势、当日净流入占成交额比例、剔除本股后的同行涨幅、成交额五项百分位等权平均，趋势项最高取 90 分。未评分时沿用原榜顺序。
+              </details>
+              <div class="actions" style="margin-top:0">
+                {% if is_portfolio %}
+                <a class="button secondary compact" data-cycle-link href="/desktop/workbench">到机会挖掘复核名单</a>
+                {% else %}
+                <button type="button" class="button secondary compact" data-cycle-fill disabled>追加组合前 5 至指定股票池</button>
+                {% endif %}
+                <span class="panel-meta" role="status" data-cycle-feedback></span>
+              </div>
+            </div>
+          </div>
+        </details>
+        <details class="panel" id="reversalCompound" style="scroll-margin-top:110px">
+          <summary class="panel-header" style="cursor:pointer;flex-wrap:wrap">
+            <span class="panel-title">反转重排 · 滚动复利</span>
+            <span class="panel-meta" data-compound-caption>历史对照 · 展开复核 ▾</span>
+          </summary>
+          <div class="panel-body grid" style="grid-template-columns:minmax(0,1fr);gap:12px">
+            <div class="actions" style="margin-top:0">
+              <select class="canvas-date-select" style="width:auto" aria-label="滚动复利对照模式" data-compound-period disabled></select>
+              <button type="button" class="button secondary compact" data-compound-refresh>重新读取</button>
+            </div>
+            <div class="panel-meta" role="status" data-compound-status></div>
+            <div class="grid" style="grid-template-columns:minmax(0,1fr);gap:10px" data-compound-body hidden>
+              <div class="table-wrap" style="max-height:none">
+                <table class="comparison-table" aria-label="滚动复利账户对照">
+                  <thead><tr><th>区间</th><th>方案</th><th>期初权益（元）</th><th>期末权益（元）</th><th>复合收益率</th><th>平仓数</th><th>胜率</th><th>最大回撤</th></tr></thead>
+                  <tbody data-compound-results></tbody>
+                </table>
+              </div>
+              <div class="panel-meta" data-compound-delta></div>
+              <div class="table-wrap">
+                <table class="comparison-table" aria-label="反转重排参数和评分权重">
+                  <thead><tr><th>方案</th><th>持有期</th><th>观察窗口</th><th>低波动</th><th>风险调整趋势</th><th>净流入占比</th><th>同行强度</th><th>流动性</th></tr></thead>
+                  <tbody data-compound-params></tbody>
+                </table>
+              </div>
+              <div class="panel-meta">权益包含现金和持仓市值，计入未实现盈亏。复合收益率按区间期初、期末权益计算，胜率按已平仓交易统计。仅供历史复核，不会修改当前配置。</div>
+            </div>
+          </div>
+        </details>
+        {% endmacro %}
+
         {% if active_page in ('screener', 'portfolio') %}
         <section class="screener-layout">
           {% if is_portfolio %}
           {% include 'screener_research.html' %}
+          {{ cycle_research_panel() }}
           {% endif %}
           <div class="panel">
             <div class="panel-header">
@@ -774,6 +851,45 @@
                 </form>
               </div>
             </section>
+
+            {{ cycle_research_panel() }}
+            <details class="panel" id="opportunityReversal">
+              <summary class="panel-header" style="cursor:pointer;flex-wrap:wrap">
+                <span class="panel-title">强势反转机会复核</span>
+                <span class="panel-meta" data-rv-title>历史研究 · 展开复核 ▾</span>
+              </summary>
+              <div class="panel-body grid" style="grid-template-columns:minmax(0,1fr)">
+                <div class="actions" style="margin-top:0">
+                  <select class="canvas-date-select" style="width:auto" aria-label="名单日期" data-rv-date disabled>
+                    <option value="">最新归档日</option>
+                  </select>
+                  <button type="button" class="button compact" data-rv-period="6" aria-pressed="true">持有 6 日</button>
+                  <button type="button" class="button secondary compact" data-rv-period="10" aria-pressed="false">持有 10 日</button>
+                  <button type="button" class="button secondary compact" data-rv-previous disabled>上一个入选日</button>
+                  <button type="button" class="button secondary compact" data-rv-refresh>重新读取</button>
+                </div>
+                <div class="panel-meta" role="status" data-rv-state></div>
+                <div data-rv-content hidden>
+                  <div data-rv-rules class="panel-meta"></div>
+                  <div class="actions" style="margin-bottom:10px">
+                    <button type="button" class="button compact" data-rv-view="selected">筛选结果</button>
+                    <button type="button" class="button secondary compact" data-rv-view="original">原榜</button>
+                    <button type="button" class="button secondary compact" data-rv-view="feedback">120 日观察（实验）</button>
+                    <button type="button" class="button secondary compact" data-rv-fill disabled>追加至指定股票池</button>
+                  </div>
+                  <div data-rv-list></div>
+                  <div class="panel-meta" data-rv-feedback role="status" style="margin-top:8px"></div>
+                  <details class="panel-meta" data-rv-quality style="margin-top:8px">
+                    <summary style="cursor:pointer">质量分与筛选口径</summary>
+                    近 20 日价格上涨、当日成交量达到 5 万手、主力连续净流入至少 2 日、同行涨幅排名前 10%，每项 1 分。
+                    入选还需当日主力净流入为正并通过当期市场与质量条件。质量分相同时沿用原榜顺序。
+                    原榜按强势反转信号排序，与上方机会挖掘的综合评分独立。
+                    6 日和 10 日方案均按下一交易日收盘模拟买入，到期分别按开盘和收盘模拟卖出，可能提前退出。
+                    名单只用于历史研究，未核实当前价格和成交条件。
+                  </details>
+                </div>
+              </div>
+            </details>
 
             <section class="panel" id="opportunityHorizons" aria-label="分周期选股">
               <div class="panel-header">
@@ -1485,9 +1601,10 @@
                     <input name="screen_limit" type="number" min="1" max="20" value="5" required />
                   </label>
                 </div>
-                <p class="item-meta">工作日 15:30 起使用本地当日收盘数据，数据缺失时跳过。先检查组合，再检查选股条件。命中任一子策略即可入选，统一使用上方单票金额和持有天数。</p>
+                <p class="item-meta" id="autoFollowPlanMeta" aria-live="polite"></p>
+                <p class="item-meta">工作日 15:30 后使用本地收盘数据，先检查组合，再检查选股条件。组合按子策略分配可用资金，单票金额和每日上限仍生效。已持有、在途或预算不足的股票会跳过。</p>
               </div>
-              <p class="item-meta">开启后保存即检查所选来源。机会榜随挖掘更新，同日同股只挂一次。到期挂次交易日开盘卖单，关闭跟单后继续管理已有委托和持仓。</p>
+              <p class="item-meta">开启后保存即检查所选来源。同日同股只挂一次。机会榜、独立条件及旧版等额组合沿用上方买价和天数，到期下一交易日开盘卖出。关闭跟单后仍管理已挂委托和持仓。</p>
               <div class="actions">
                 <button class="button" type="submit" disabled>保存自动跟单配置</button>
                 <a class="button secondary" href="/desktop/paper_trading">查看模拟盘</a>
@@ -1909,8 +2026,13 @@
     <script src="/static/lumo_desktop_app.js?v={{ asset_v('lumo_desktop_app.js') }}"></script>
     <script src="/static/lumo_scoring_audit.js?v={{ asset_v('lumo_scoring_audit.js') }}"></script>
     <script src="/static/lumo_stock_workspace.js?v={{ asset_v('lumo_stock_workspace.js') }}"></script>
+    {% if active_page in ('workbench', 'portfolio') %}
+    <script src="/static/lumo_cycle_research.js?v={{ asset_v('lumo_cycle_research.js') }}"></script>
+    <script src="/static/lumo_reversal_compound.js?v={{ asset_v('lumo_reversal_compound.js') }}"></script>
+    {% endif %}
     {% if active_page == 'workbench' %}
     <script src="/static/lumo_horizons.js?v={{ asset_v('lumo_horizons.js') }}"></script>
+    <script src="/static/lumo_reversal_opportunity.js?v={{ asset_v('lumo_reversal_opportunity.js') }}"></script>
     {% endif %}
     {% if active_page == 'stock_journal' %}
     <script src="/static/lumo_stock_journal.js?v={{ asset_v('lumo_stock_journal.js') }}"></script>

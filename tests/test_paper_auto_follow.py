@@ -337,3 +337,117 @@ def test_failed_plan_does_not_block_conditions_or_expiry_after_disabling(paper_m
         assert not svc.follow_screens()["placed"]
     assert svc.status()["counts"] == {"closed": 1}
     assert [o["price_type"] for o in paper.orders()] == ["open", "close"]
+
+
+def _managed(paper_mod, tmp_path, **overrides):
+    from analysis.portfolio_policy import normalize
+    from analysis.screener_portfolio import Quote
+    clock = [datetime(2026, 6, 4, 16)]
+    paper = paper_mod.PaperTradingService(quote_provider=lambda _: {}, now_fn=lambda: clock[0])
+    paper.reset(initial_cash=100000)
+    legs = [dict(name="策略一", period=2, weight=70), dict(name="策略二", period=5, weight=30)]
+    policy = normalize(dict(stock_cap=100, industry_cap=100, theme_cap=100,
+                            risk_pct=0, cash_pct=10, **overrides))
+    quotes = {code: Quote(code, 10., 0., 10., 11., 9., 20., 3., True)
+              for code in ("600001", "600002")}
+    scan = dict(_signals("2026-06-04", *quotes, label="组合"), legs=legs, policy=policy,
+                portfolio_id="plan", cost=.2, version=1, frame=dict(
+                    day="2026-06-04", signals=[{"600001": "甲"}, {"600001": "甲", "600002": "乙"}],
+                    regime="neutral", available=[True, True], quotes=quotes, index=1000))
+    cfg = dict(enabled=True, portfolio_enabled=True, portfolio_id="plan", per_stock_amount=100000,
+               screen_limit=5, hold_days=10, price_type="open")
+    svc = PaperAutoFollowService(paper, lambda: cfg, tmp_path / "auto.json",
+                                 screen_loader=lambda *args: scan, now_fn=paper._now)
+    return svc, paper, clock, scan
+
+
+def test_portfolio_uses_actual_balance_frozen_periods_and_fees(paper_mod, tmp_path):
+    from analysis.portfolio_execution import buy_lot
+    svc, paper, clock, scan = _managed(paper_mod, tmp_path, health_gate=True)
+    assert svc.follow_screens()["placed"] == 2
+    assert svc.follow_screens()["placed"] == 0
+    assert svc.status()["last_screens"]["portfolio"]["health"] == ["testing", "testing"]
+    orders = {o["ts_code"]: o for o in paper.orders()}
+    assert orders["600001"]["amount_budget"] == 63000
+    assert orders["600002"]["amount_budget"] == 27000
+    assert all(o["price_type"] == "close" for o in orders.values())
+    # 后续机会榜不能动用已有委托冻结的钱，也不能重复买入组合持股。
+    assert svc.follow_report(_report([_item("600003", 95)]))["placed"] == 0
+    days = ["2026-06-05", "2026-06-08", "2026-06-09"]
+    loader = lambda _: _daily_df(days)
+    scan["legs"][0]["period"] = 10
+    for day in days:
+        clock[0] = datetime.fromisoformat(day+"T16:00")
+        paper.settle(day, ohlcv_loader=loader)
+        svc.process_eod(day, ohlcv_loader=loader)
+    assert len(paper.positions()) == 1 and paper.positions()[0]["ts_code"] == "600002"
+    buy = paper.get_order(orders["600001"]["id"])
+    assert (buy["filled_qty"], buy["fee"]) == buy_lot(63000, 10, scan["policy"], .2)
+    sell = paper.orders()[0]
+    assert sell["side"] == "sell" and sell["filled_at"] == "2026-06-09 15:00:00"
+    assert svc.status()["counts"] == {"closed": 1, "holding": 1}
+
+
+def test_portfolio_halt_recovery_and_live_limit(paper_mod, tmp_path, monkeypatch):
+    svc, paper, clock, scan = _managed(paper_mod, tmp_path, daily_limit=1)
+    scan["frame"]["regime"] = "halt"
+    assert svc.follow_screens()["placed"] == 0
+    scan["frame"]["regime"] = "neutral"
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "_save_state", lambda _: (_ for _ in ()).throw(OSError("中断")))
+        with pytest.raises(OSError):
+            svc.follow_screens()
+    assert svc.follow_screens()["placed"] == 0 and len(paper.orders()) == 1
+    assert svc.entries()[0]["hold_days"] == 2
+    clock[0] = datetime(2026, 6, 5, 16)
+    assert paper.settle(ohlcv_loader=lambda _: _daily_df(["2026-06-05"], 11))["rejected_count"] == 1
+    assert "涨停" in paper.orders()[0]["note"]
+    assert not paper.positions()
+
+
+def test_portfolio_exit_on_close_trigger_defers_limit_down(paper_mod, tmp_path):
+    svc, paper, clock, scan = _managed(paper_mod, tmp_path, daily_limit=1, stop_loss=5, price_type="open")
+    assert svc.follow_screens()["placed"] == 1
+    bars = _daily_df(["2026-06-05", "2026-06-08", "2026-06-09"])
+    bars["close"] = [9.4, 8.46, 8.8]
+    bars["open"] = [10., 8.46, 8.7]
+    for day in bars["timestamps"]:
+        clock[0] = day.to_pydatetime().replace(hour=16)
+        paper.settle(ohlcv_loader=lambda _: bars)
+        svc.process_eod(ohlcv_loader=lambda _: bars)
+    assert svc.entries()[0]["exit_reason"] == "止损"
+    assert paper.orders()[0]["filled_at"] == "2026-06-09 09:30:00"
+    assert not paper.positions()
+
+
+def test_portfolio_does_not_fill_suspended_buy(paper_mod, tmp_path):
+    svc, paper, clock, _ = _managed(paper_mod, tmp_path, daily_limit=1)
+    assert svc.follow_screens()["placed"] == 1
+    bars = _daily_df(["2026-06-05"])
+    bars["volume"] = 0
+    clock[0] = datetime(2026, 6, 5, 16)
+    assert paper.settle(ohlcv_loader=lambda _: bars)["rejected_count"] == 1
+    assert not paper.positions()
+
+
+def test_portfolio_missed_entry_releases_cash_without_delayed_buy(paper_mod, tmp_path):
+    svc, paper, clock, _ = _managed(paper_mod, tmp_path, daily_limit=1)
+    assert svc.follow_screens()["placed"] == 1
+    paper_mod.get_conn().executemany("INSERT INTO trade_calendar VALUES(?,1)", [("20260605",), ("20260608",)])
+    clock[0] = datetime(2026, 6, 8, 16)
+    assert paper.settle(ohlcv_loader=lambda _: None)["rejected_count"] == 1
+    assert paper.follow_book({}) == (100000, 100000, {})
+
+
+def test_follow_report_only_obeys_its_own_archived_risk(paper_mod, tmp_path):
+    paper = _paper_svc(paper_mod, now=datetime(2026, 6, 4, 19))
+    svc = _auto_svc(tmp_path, paper, {"enabled": True})
+    report = _report([_item("600027", 91)])
+    paper_mod.get_conn().execute("""
+        INSERT INTO opportunity_run(run_at,run_date,report_file,extra_json)
+        VALUES('2026-06-04T18:00:00','2026-06-04',?,'{"market_regime":"risk_off"}')
+    """, (report["file"],))
+    result = svc.follow_report(report)
+    assert result["placed"] == 0 and "收缩" in result["message"] and not paper.orders()
+    report["file"] = "opportunity_top10_20260604_170000.md"
+    assert svc.follow_report(report)["placed"] == 1

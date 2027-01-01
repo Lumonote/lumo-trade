@@ -11,11 +11,12 @@
   function render({config, last_report: report, last_screens: screens, counts, entries}) {
     const price = config.price_type === "close" ? "收盘" : "开盘";
     $("#paperFollowMeta").textContent = config.enabled
-      ? `已开启 · ${autoFollowSources(config)} · 单票 ${paperMoney(config.per_stock_amount)} · 次交易日${price}买入 · 持有 ${config.hold_days} 个交易日`
+      ? `已开启 · ${autoFollowSources(config)} · 单票上限 ${paperMoney(config.per_stock_amount)} · ${config.portfolio_enabled?"组合按计划执行，其他来源":"默认"}次日${price}买入，持有 ${config.hold_days} 个交易日`
       : "已关闭 · 不再新增买单";
     const summary = [];
     if (config.opportunity_enabled !== false) {
-      if (report) summary.push(`${report.date} 机会榜 ${report.total} 只，达标 ${report.qualified} 只，新增 ${report.placed} 笔，重复跳过 ${report.skipped} 笔`);
+      if (report) summary.push(`${report.date} 机会榜 ${report.total} 只，达标 ${report.qualified} 只，新增 ${report.placed} 笔，跳过 ${report.skipped} 笔` +
+        (report.message ? "，" + report.message : ""));
       else if (config.enabled) summary.push("尚无今日机会榜，等待机会挖掘完成");
     }
     for (const [source, label] of [["portfolio", "投资组合"], ["screener", "条件选股"]]) {
@@ -37,6 +38,12 @@
     $("#paperFollowList").innerHTML = entries.map(entry => {
       const info = [entry.report_date, entry.source_label || "机会榜"];
       if (entry.score != null) info.push(num(entry.score) + " 分");
+      if (entry.execution) {
+        const ex = entry.execution;
+        info.push(ex.leg_name + (ex.version ? " v" + ex.version : ""),
+          `预算 ${paperMoney(entry.amount)} · ${entry.price_type==="open"?"开盘":"收盘"}买入 · ${entry.hold_days}日`);
+        if (entry.exit_reason) info.push(entry.exit_reason + (entry.exit_price_type==="open"?"开盘卖出":"收盘卖出"));
+      }
       if (entry.reason) info.push(entry.reason);
       if (entry.buy_fill_date) info.push(`${entry.buy_fill_date} 买入 ${entry.filled_qty} 股`);
       if (entry.sell_fill_date) info.push(entry.sell_fill_date + " 卖出");

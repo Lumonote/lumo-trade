@@ -4,7 +4,7 @@
 「次日开盘价」在模拟盘建仓;EOD 引擎里按持有天数(默认 5 个交易日)到期后
 挂次日开盘价卖单平仓。等于给评分算法装上持续 walk-forward 前向验证。
 
-组合与条件选股只使用当日收盘信号，按配置排序、限量，沿用模拟盘等额和持有期规则。
+组合使用子策略持有期和风控预算。单独条件选股沿用模拟盘等额和持有期规则。
 三种来源共用日期 + 股票代码的幂等键，重复扫描不会重复建仓。
 
 依赖注入:PaperTradingService、配置 loader(callable → dict)、事件服务均由
@@ -182,9 +182,14 @@ class PaperAutoFollowService:
         if key in entries:
             return None
         name = str(item.get("name") or item.get("stock_name") or "")
+        execution = item.get("execution") if source == "portfolio" else None
+        price_type = execution["policy"]["price_type"] if execution else cfg["price_type"]
+        budget = item["amount"] if execution else cfg["per_stock_amount"]
         order = self._paper.place_follow_order(
-            key, code, "buy", cfg["price_type"], amount=cfg["per_stock_amount"], name=name,
+            key, code, "buy", price_type, amount=budget, name=name, execution=execution,
         )
+        if order.get("skipped"):
+            return None
         score = item.get("score") if source == "opportunity" else item.get("opp_score")
         entries[key] = {
             "key": key, "report_date": date, "report_file": filename,
@@ -193,13 +198,29 @@ class PaperAutoFollowService:
             "buy_order_id": order.get("id"), "sell_order_id": None,
             "status": "rejected" if order.get("status") == "rejected" else "open",
             "buy_fill_date": None, "filled_qty": None,
-            "hold_days": cfg["hold_days"], "price_type": cfg["price_type"],
+            "hold_days": execution["period"] if execution else cfg["hold_days"], "price_type": price_type,
+            "amount": budget, "execution": execution,
             "created_at": self._now_fn().strftime("%Y-%m-%d %H:%M:%S"),
             "note": order.get("note") or "",
         }
         if order.get("recovered") or order.get("status") == "rejected":
             return None
-        return {"code": code, "order_id": order.get("id"), "score": score}
+        return {"code": code, "order_id": order.get("id"), "score": score, "amount": budget,
+                "hold_days": entries[key]["hold_days"], "price_type": price_type}
+
+    def _recover_portfolio(self, entries, date):
+        # 委托与执行参数在同一 SQLite 事务中写入；JSON 文件写入中断后也能恢复。
+        for row in self._paper.portfolio_orders(date):
+            code = row["ts_code"]
+            key = f"{row['created_date']}:{code}"
+            if key in entries:
+                continue
+            ex = row["execution"]
+            entries[key] = dict(key=key, code=code, name=row["name"], report_date=row["created_date"],
+                                source="portfolio", source_label=ex["label"], reason=ex["reason"],
+                                execution=ex, buy_order_id=row["id"], sell_order_id=None,
+                                amount=row["amount_budget"], price_type=ex["policy"]["price_type"],
+                                hold_days=ex["period"], created_at=row["created_at"], status="open")
 
     # ----------------------------- 报告跟单 -----------------------------
 
@@ -225,6 +246,7 @@ class PaperAutoFollowService:
             if ((stamp and stamp.group(1) <= state.get("reset_at", "")) or
                     (only_new and previous.get("file") == filename and previous.get("config") == cfg)):
                 return {"enabled": True, "placed": 0, "skipped": 0, "orders": []}
+            restriction = self._paper.opportunity_restriction(report_date, Path(filename).name) if stamp else ""
             for item in items:
                 if not isinstance(item, dict) or item.get("degraded"):
                     continue
@@ -236,6 +258,9 @@ class PaperAutoFollowService:
                 if not re.fullmatch(r"\d{6}", code) or not math.isfinite(score) or not cfg["min_score"] <= score <= 100:
                     continue
                 qualified += 1
+                if restriction:
+                    skipped += 1
+                    continue
                 order = self._place_buy(entries, cfg, report_date, {**item, "code": code, "score": score},
                                         "opportunity", "机会挖掘", filename)
                 if order is None:
@@ -245,7 +270,7 @@ class PaperAutoFollowService:
                     orders.append(order)
             state["last_report"] = {
                 "file": filename, "date": report_date, "total": len(items), "qualified": qualified,
-                "placed": placed, "skipped": skipped, "config": cfg,
+                "placed": placed, "skipped": skipped, "config": cfg, "message": restriction,
             }
             self._save_state(state)
         if placed:
@@ -256,7 +281,7 @@ class PaperAutoFollowService:
                 f"报告 {report_date} 达档(≥{cfg['min_score']:.0f}分)股票等待下一交易日{price}价撮合",
                 payload={"report_date": report_date, "orders": orders},
             )
-        return {"enabled": True, "placed": placed, "skipped": skipped, "orders": orders}
+        return {"enabled": True, "placed": placed, "skipped": skipped, "orders": orders, "message": restriction}
 
     # ----------------------------- 收盘选股跟单 -----------------------------
 
@@ -299,7 +324,7 @@ class PaperAutoFollowService:
     def _follow_screen(self, source, cfg, date):
         summary = {"date": date, "label": SCREEN_SOURCES[source], "total": 0,
                    "placed": 0, "skipped": 0, "message": ""}
-        stocks = []
+        stocks, scan = [], {}
         # 全市场计算不占用下单/复盘锁，数据不足或组合被删除时仍能处理其他来源。
         if self._remaining(self._load_state(), cfg, date):
             try:
@@ -323,11 +348,26 @@ class PaperAutoFollowService:
             if (cfg != self.config() or self._now_fn().date().isoformat() != date
                     or self._reset_after_close(state, date)):
                 return {**summary, "message": "日期、账户或配置已变更，已跳过本次选股"}
-            remaining = self._remaining(state, cfg, date)
             entries = state["entries"]
             size = len(entries)
+            if source == "portfolio" and scan.get("frame") and scan.get("updated_at") == date:
+                from webui.services.paper_follow_screener import portfolio_buys, update_shadow
+                self._recover_portfolio(entries, date)
+                try:
+                    update_shadow(scan, self._paper, state)
+                    stocks, message = portfolio_buys(scan, cfg, self._paper, state, self._remaining(state, cfg, date))
+                    if summary["total"]:
+                        summary["message"] = message
+                    summary["skipped"] += summary["total"] - len(stocks)
+                    summary["regime"] = scan["frame"]["regime"]
+                    summary["health"] = state.get("shadow", {}).get("health", [])
+                except ValueError as exc:
+                    summary["message"] = str(exc)
+                    stocks = []
+            remaining = self._remaining(state, cfg, date)
+            allocated = len(entries)
             for item in stocks:
-                if len(entries) - size >= remaining:  # 中断后恢复的委托也占用今日额度
+                if len(entries) - allocated >= remaining:  # 中断后恢复的委托也占用今日额度
                     summary["message"] = "今日选股跟单已达上限"
                     break
                 if not re.fullmatch(r"[0-9]{6}", str(item.get("code") or "")) or item.get("degraded"):
@@ -358,6 +398,7 @@ class PaperAutoFollowService:
         exits_placed, closed, synced = 0, 0, 0
         with self._lock:
             state = self._load_state()
+            self._recover_portfolio(state["entries"], None)
             for entry in state["entries"].values():
                 try:
                     before = entry.get("status")
@@ -370,6 +411,7 @@ class PaperAutoFollowService:
                     if after == "closed" and before != "closed":
                         closed += 1
                 except Exception:  # noqa: BLE001 — 单票异常不影响其余跟单单
+                    logger.exception("同步跟单失败 %s", entry.get("key"))
                     continue
             self._save_state(state)
         return {"date": date, "exits_placed": exits_placed, "closed": closed, "changed": synced}
@@ -397,12 +439,19 @@ class PaperAutoFollowService:
             entry["filled_qty"] = int(order.get("filled_qty") or 0)
             if not check_expiry:
                 return
-            held = self._trading_days_held(entry["code"], entry["buy_fill_date"], date, ohlcv_loader)
-            if held is not None and held >= int(entry.get("hold_days") or 0) and entry["filled_qty"] >= 100:
+            execution = entry.get("execution")
+            if execution:
+                exit_price, reason = self._portfolio_exit(entry, order, date, ohlcv_loader)
+            else:
+                held = self._trading_days_held(entry["code"], entry["buy_fill_date"], date, ohlcv_loader)
+                exit_price = "open" if held is not None and held >= int(entry.get("hold_days") or 0) else None
+                reason = "到期"
+            if exit_price and entry["filled_qty"] >= 100:
                 sell = self._paper.place_follow_order(
-                    entry["key"], entry["code"], "sell", "open",
-                    qty=entry["filled_qty"], name=entry.get("name") or "",
+                    entry["key"], entry["code"], "sell", exit_price,
+                    qty=entry["filled_qty"], name=entry.get("name") or "", execution=execution,
                 )
+                entry.update(exit_reason=reason, exit_price_type=exit_price)
                 entry["sell_order_id"] = sell.get("id")
                 if sell.get("status") == "rejected":
                     entry["status"] = "rejected"
@@ -411,8 +460,8 @@ class PaperAutoFollowService:
                     entry["status"] = "closing"
                     self._emit(
                         "auto_follow_exit",
-                        f"自动跟单到期平仓 {entry.get('name') or entry['code']}",
-                        f"持有 {held} 个交易日到期,已挂次日开盘价卖单({entry['filled_qty']}股)",
+                        f"自动跟单{reason}平仓 {entry.get('name') or entry['code']}",
+                        f"已挂次日{'开盘' if exit_price == 'open' else '收盘'}价卖单({entry['filled_qty']}股)",
                         payload={"code": entry["code"], "order_id": sell.get("id")},
                     )
             return
@@ -439,6 +488,35 @@ class PaperAutoFollowService:
                     level=("info" if (realized or 0) >= 0 else "warn"),
                     payload={"code": entry["code"], "realized_pnl": realized},
                 )
+
+    def _portfolio_exit(self, entry, order, as_of, loader):
+        """按买入时冻结的计划执行。收盘到期单提前一个交易日挂出，价格退出只看已收盘行情。"""
+        from analysis.portfolio_execution import stop_reason
+        from webui.services.paper_trading_service import _bar_day, _load_daily, _positive
+        start = entry["buy_fill_date"]
+        if not start or as_of < start:
+            return None, ""
+        execution = entry["execution"]
+        policy = execution["policy"]
+        price = float(order["filled_price"])
+        df = (loader or _load_daily)(entry["code"])
+        days = {}
+        if df is not None:
+            for _, bar in df.iterrows():
+                day = _bar_day(bar)
+                if start <= day <= as_of and bar.get("provisional") != 1 and _positive(bar.get("close")):
+                    days[day] = bar
+        held = max(self._paper.trading_days(start, as_of), sum(day > start for day in days))
+        if as_of in days:
+            peak = max(entry.get("peak", 0.), max(float(x["close"]) / price - 1 for x in days.values()))
+            entry["peak"] = peak
+            reason = stop_reason(float(days[as_of]["close"]) / price - 1, peak, execution["atr"] / price, policy)
+            if reason:
+                return "open", reason
+        kind = policy["price_type"]
+        if held >= entry["hold_days"] - int(kind == "close"):
+            return kind, "到期"
+        return None, ""
 
     def _trading_days_held(self, code, buy_date, as_of, ohlcv_loader) -> int | None:
         """买入成交日之后(严格)至 as_of(含)之间该股的交易日根数;无日K返回 None。"""

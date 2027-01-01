@@ -14,6 +14,8 @@ import zlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, CancelledError
 
+from analysis import portfolio_policy
+from analysis.portfolio_signals import extra_plans
 from data_store import kv_repo, screener_history
 from data_store.connection import close_conn, db_path, get_conn
 from webui.services import daily_history, screener_replay
@@ -21,7 +23,7 @@ from webui.services.market_health_service import now
 
 _NAMESPACE = 'screener_research_v1'
 # 报告结构版本：字段口径变化时递增，恢复旧版本记录会明确拒绝而不是按新口径误读。
-_REPORT_SCHEMA = 2
+_REPORT_SCHEMA = 3
 _lock = threading.RLock()
 _jobs = OrderedDict()
 # 固定一个工作线程，保证 SQLite 的 data_version 来自同一连接，限制全市场回放内存。
@@ -30,7 +32,36 @@ _cache = {}
 
 
 def _plans():
-    return [p for _, p in kv_repo.range_items(_NAMESPACE, 'plan:', 'plan:~')]
+    # 旧版自定义组合没有交易规则标记。读取时保留原模式，避免跟单在升级后静默切换。
+    return [dict({'execution': 'legacy'}, **p)
+            for _, p in kv_repo.range_items(_NAMESPACE, 'plan:', 'plan:~')]
+
+
+def _settings(data, default='legacy'):
+    cost, capital = data.get('cost', .2), data.get('capital', 100000)
+    if (not all(type(n) in (int, float) and math.isfinite(n) for n in (cost, capital))
+            or not (0 <= cost <= 10 and 0 < capital <= 1e12)):
+        raise ValueError('请输入有效的本金和 0 至 10% 的往返成本')
+    sort = data.get('sort', 'main_net_wan')
+    if not isinstance(sort, str) or sort not in screener_replay.sc.SORT_KEYS:
+        raise ValueError('排序字段无效')
+    execution = data.get('execution', default)
+    if execution not in ('legacy', 'realistic'):
+        raise ValueError('请选择比例回测或资金约束回测')
+    return dict(cost=cost, capital=capital, sort=sort, execution=execution,
+                policy=portfolio_policy.normalize(data.get('policy')))
+
+
+def _version_key(plan):
+    return f"version:{plan['id']}:{plan.get('version', 1):08d}"
+
+
+def _versions(key):
+    if not isinstance(key, str) or key not in {p['id'] for p in _plans()}:
+        raise ValueError('请选择已保存的组合')
+    prefix = 'version:' + key + ':'
+    rows = [row for _, row in kv_repo.range_items(_NAMESPACE, prefix, prefix+'~')]
+    return dict(versions=rows[::-1])
 
 
 def _save(data):
@@ -38,14 +69,30 @@ def _save(data):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
         raise ValueError('组合名称需为 1 至 40 字')
     plans, key = _plans(), data.get('id')
-    if key and key not in {p['id'] for p in plans}:
+    previous = next((p for p in plans if p['id'] == key), None)
+    if key and not previous:
         raise ValueError('内置组合只可另存为新组合')
-    if name.strip() == '自定义' or any(p['name'] == name.strip() and p['id'] != key for p in plans+screener_replay.builtins()):
+    presets = screener_replay.builtins() + extra_plans()
+    if name.strip() == '自定义' or any(p['name'] == name.strip() and p['id'] != key for p in plans+presets):
         raise ValueError('该组合名称已存在')
     legs = data.get('legs')
     screener_replay.validate(legs)
-    plan = dict(id=key or uuid.uuid4().hex, name=name.strip(), legs=legs)
-    kv_repo.set_(_NAMESPACE, 'plan:'+plan['id'], plan)
+    reason = data.get('reason', '')
+    if not isinstance(reason, str) or len(reason) > 240:
+        raise ValueError('版本说明不超过 240 字')
+    version = previous.get('version', 1) + 1 if previous else 1
+    plan = dict(id=key or uuid.uuid4().hex, name=name.strip(), legs=legs, version=version,
+                **_settings({**(previous or {}), **data}, 'realistic'))
+    db = get_conn()
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if previous and 'version' not in previous:
+            kv_repo.set_(_NAMESPACE, _version_key(previous), dict(
+                version=1, at=None, reason='升级前配置', plan=dict(previous, execution='legacy')))
+        kv_repo.set_(_NAMESPACE, _version_key(plan), dict(
+            version=version, at=now().isoformat(timespec='seconds'),
+            reason=reason.strip() or ('更新组合' if previous else '首次保存'), plan=plan))
+        kv_repo.set_(_NAMESPACE, 'plan:'+plan['id'], plan)
     return dict(plan=plan)
 
 
@@ -67,17 +114,31 @@ def _spec(data):
         raise ValueError('请选择支持的回测区间')
     if start > end or end > today or start.year < 1990 or (end-start).days > 366:
         raise ValueError('请在已收盘的历史中选择最多一年的有效区间')
-    cost, capital = data.get('cost',.2), data.get('capital',100000)
-    if not all(type(n) in (int,float) and math.isfinite(n) for n in (cost,capital)) or not (0 <= cost <= 10 and 0 < capital <= 1e12):
-        raise ValueError('请输入有效的本金和 0 至 10% 的往返成本')
-    sort = data.get('sort', 'main_net_wan')
-    if sort not in screener_replay.sc.SORT_KEYS:
-        raise ValueError('排序字段无效')
+    settings = _settings(data)
+    if data.get('objective'):
+        from analysis.portfolio_optimizer import OBJECTIVES
+        if mode != 'backtest' or settings['execution'] != 'realistic' or data['objective'] not in OBJECTIVES:
+            raise ValueError('优化目标或回测模式无效')
+        settings['objective'] = data['objective']
     plan_id = data.get('planId', '')
     if not isinstance(plan_id, str) or len(plan_id) > 40:
         raise ValueError('组合标识无效')
-    return dict(mode=mode, legs=legs, planId=plan_id, start=start.isoformat(), end=end.isoformat(), capital=capital,
-                cost=cost, sort=sort)
+    return dict(mode=mode, legs=legs, planId=plan_id, start=start.isoformat(), end=end.isoformat(), **settings)
+
+
+def _record_metrics(spec, result):
+    """仅在配置完全相同且版本仍存在时，关联其最近一次结果。"""
+    key = spec['planId']
+    if not key:
+        return
+    plan = next((p for p in _plans() if p['id'] == key), None)
+    if not plan or any(spec[k] != plan.get(k) for k in ('legs','policy','execution','cost','capital','sort')):
+        return
+    found = kv_repo.get(_NAMESPACE, _version_key(plan))
+    if found:
+        metrics = {k: result['summary'].get(k) for k in ('win_rate','account_return','max_dd','n')}
+        metrics.update(start=result['start'], end=result['end'])
+        kv_repo.set_(_NAMESPACE, _version_key(plan), dict(found[0], metrics=metrics))
 
 
 def _state(job):
@@ -132,6 +193,7 @@ def _run(job, spec, refresh, fill):
             if not cached and spec['mode'] == 'backtest':
                 # 仅在任务仍有效时保存。遵循 kv_cache 的 JSON 文本约定。
                 kv_repo.set_(_NAMESPACE, 'last_report', encoded)
+                _record_metrics(spec, result)
                 current = _version(db)
                 if current[1] == version[1]:
                     _cache.update(version=current,report=key,value=result)
@@ -164,15 +226,24 @@ def dispatch(data):
         if action == 'init':
             previous = get_conn().execute('SELECT updated_at FROM kv_cache WHERE namespace=? AND key=?',
                                           (_NAMESPACE,'last_report')).fetchone()
-            return dict(builtins=screener_replay.builtins(), plans=_plans(), today=daily_history.last_closed_day().isoformat(),
+            return dict(builtins=screener_replay.builtins(), templates=extra_plans(), plans=_plans(),
+                        policy_defaults=portfolio_policy.normalize(), today=daily_history.last_closed_day().isoformat(),
                         last=previous[0] if previous else None)
+        if action == 'versions':
+            return _versions(data.get('id'))
         if action == 'save':
             return _save(data)
         if action == 'delete':
             key = data.get('id')
             if key not in {p['id'] for p in _plans()}:
                 raise ValueError('只能删除自定义组合')
-            kv_repo.delete(_NAMESPACE,'plan:'+key)
+            db = get_conn()
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                prefix = 'version:' + key + ':'
+                db.execute('DELETE FROM kv_cache WHERE namespace=? AND key BETWEEN ? AND ?',
+                           (_NAMESPACE, prefix, prefix+'~'))
+                kv_repo.delete(_NAMESPACE,'plan:'+key)
             return dict(plans=_plans())
         if action == 'restore':
             saved = kv_repo.get(_NAMESPACE,'last_report')
@@ -181,12 +252,13 @@ def dispatch(data):
             try:
                 decoded = json.loads(zlib.decompress(base64.b64decode(saved[0], validate=True)))
                 if isinstance(decoded, dict) and 'schema' in decoded and 'report' in decoded:
-                    if decoded['schema'] != _REPORT_SCHEMA:
+                    if decoded['schema'] not in (2, _REPORT_SCHEMA):
                         raise ValueError('unsupported report schema')
                     report = decoded['report']
                 else:
                     report = decoded  # 兼容升级前保存的未包装报告
                 screener_replay.validate(report['settings']['legs'])
+                report['settings'].setdefault('execution', 'legacy')
                 trades = report.pop('trades')
             except (ValueError, KeyError, TypeError, zlib.error) as exc:
                 raise ValueError('上次回测记录不可用，请重新计算') from exc

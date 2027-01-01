@@ -3,6 +3,7 @@
     <h2 class="panel-title">我的组合</h2>
     <div class="panel-header-actions">
       <span id="srState" class="panel-meta" role="status">正在读取组合…</span>
+      <button type="button" class="button secondary compact" id="srHistory">版本记录</button>
       <button type="button" class="button secondary compact" id="srUpdate" hidden>更新组合</button>
       <button type="button" class="button secondary compact" id="srSave">另存为</button>
       <button type="button" class="button secondary compact" id="srManage">管理组合</button>
@@ -12,12 +13,25 @@
     <div class="sr-switch" id="srPlans" aria-label="切换并选股"></div>
     <div class="sr-edit">
       <div id="srLegs" class="sr-switch" aria-label="选择要编辑的子策略"></div>
-      <label id="srWeightRow" hidden>A 权重 <input id="srWeight" value="50" type="number" min="1" max="99" step="1" required>%</label>
-      <label id="srAddRow" hidden>添加策略 <select id="srAddLeg" aria-label="添加第二个策略"></select></label>
+      <label id="srAddRow" hidden>添加策略 <select id="srAddLeg" aria-label="添加子策略"></select></label>
+      <button type="button" class="sr-link" id="srRemoveLeg" hidden>移除当前策略</button>
       <button type="button" class="button compact secondary" id="srSolo">仅保留当前策略</button>
+    </div>
+    <div id="srWeightRow" class="sr-edit" hidden>
+      <div id="srWeightBar" aria-hidden="true"></div>
+      <label>A 权重 <input id="srWeight" value="50" type="number" min="1" max="99" step="1" required>%</label>
+      <div id="srWeights" class="sr-switch"></div>
+      <span id="srRemainder" class="sr-caption"></span>
+      <button class="sr-link" type="button" id="srEqual">等权分配</button>
     </div>
     <div class="sr-edit sr-fields">
       <label id="srLegNameRow" hidden>策略名称 <input type="text" id="srLegName" maxlength="40" autocomplete="off"></label>
+      <label>策略风格 <select id="srStyle">
+        <option value="">自定义条件</option><option value="low_vol">低波动稳健</option>
+        <option value="rebound">超跌反弹</option><option value="reversal">强势反转</option>
+        <option value="trend">趋势突破</option><option value="accum">主力吸筹</option>
+        <option value="leader">龙头回调</option>
+      </select></label>
       <label>板块条件 <select id="srSector">
         <option value="">不限板块</option><option value="hot">上涨热点前 10</option>
         <option value="hot_net">上涨热点前 10 且板块净流入</option><option value="peers">同行涨幅前 20% 且上涨净流入</option>
@@ -27,7 +41,7 @@
     </div>
     <div class="sr-rule" id="srRule"></div>
     <div class="sr-toolbar">
-      <strong>历史胜率</strong>
+      <strong>组合回测</strong>
       <div id="srRanges" class="sr-switch">
         <button type="button" data-months="1">近 1 月</button><button type="button" data-months="3" aria-pressed="true">近 3 月</button>
         <button type="button" data-months="6">近半年</button><button type="button" data-months="12">近 1 年</button>
@@ -39,10 +53,40 @@
       <button type="button" class="button compact" id="srCalculate">计算胜率</button>
     </div>
     <div class="sr-params">
+      <label>交易规则 <select id="srExecution">
+        <option value="realistic">整手与资金约束</option><option value="legacy">旧版比例分配</option>
+      </select></label>
       <label>本金 <input type="number" id="srCapital" min="1" step="1" value="100000" required> 元</label>
-      <label>往返成本 <input type="number" id="srCost" min="0" max="10" step="0.01" value="0.20" required>%</label>
+      <label>往返费率 <input type="number" id="srCost" min="0" max="10" step="0.01" value="0.20" required>%</label>
+      <label>排序 <select id="srSort" aria-label="选股排序"></select></label>
       <label><input type="checkbox" id="srFill"> 按需补齐历史</label>
-      <span>全市场 · 次日收盘买入 · 到期收盘卖出</span>
+      <span id="srLegacyCaption" hidden>旧版按比例分配，不限制整手或每日买入数。</span>
+    </div>
+    <div id="srPolicy">
+      <div class="sr-params">
+        <label>买入时点 <select data-policy="price_type"><option value="close">次日收盘</option><option value="open">次日开盘</option></select></label>
+        <label>资金分配 <select data-policy="allocation">
+          <option value="fixed">设定权重</option><option value="equal">等权</option>
+          <option value="dynamic">市场动态</option><option value="risk">风险平衡</option>
+        </select></label>
+        <label><input type="checkbox" data-policy="risk_gate"> 市场风控</label>
+        <label><input type="checkbox" data-policy="health_gate"> 按策略健康度调整</label>
+      </div>
+      <div class="sr-tools">
+        <details id="srLimits">
+          <summary>仓位、费用与退出 <span id="srLimitsNote"></span></summary>
+          <div id="srPolicyFields"></div>
+          <button id="srResetPolicy" type="button" class="sr-link">还原默认交易参数</button>
+        </details>
+        <div class="sr-optimizer">
+          <label>优化目标 <select id="srObjective">
+            <option value="balanced">稳健</option><option value="win">高胜率</option>
+            <option value="return">高收益</option><option value="drawdown">低回撤</option>
+            <option value="risk">风险平衡</option><option value="dynamic">动态适应</option>
+          </select></label>
+          <button type="button" id="srOptimize" class="button secondary compact">优化并验证</button>
+        </div>
+      </div>
     </div>
     <div id="srBusy" hidden><progress max="100" value="0" id="srProgress"></progress><span id="srMessage" role="status"></span>
       <button type="button" id="srCancel" class="button secondary compact">取消</button></div>
@@ -50,23 +94,35 @@
     <section id="srReport" hidden aria-label="历史回测报告">
       <div class="sr-kpis" id="srStats"></div>
       <div class="sr-caption" id="srScope"></div>
+      <div id="srCompare" hidden></div>
       <div class="sr-switch" id="srTabs">
         <button type="button" data-view="chart">收益曲线</button><button type="button" data-view="months">月度表现</button>
         <button type="button" data-view="periods">持有周期对比</button><button type="button" data-view="trades">交易明细</button>
+        <button type="button" data-view="attribution">策略归因</button>
+        <button type="button" data-view="positions">持仓与调仓</button>
+        <button type="button" data-view="rolling">滚动与相关性</button>
+        <button type="button" data-view="stress">压力与敏感性</button>
+        <button type="button" data-view="optimize">优化验证</button>
         <select id="srTradeLeg" aria-label="按策略筛选交易" hidden></select>
       </div>
       <div id="srContent"></div>
       <div id="srStability"></div>
       <details><summary>数据覆盖与计算说明</summary><div id="srNotes"></div>
-        <p>胜率按扣费后盈利笔数除以已平仓笔数计算。买入后的第 N 个交易日收盘退出，涨停或缺价不买，跌停或停牌顺延。期末不足持有期不开仓。子策略每日最多投入自身前日净值的 1/(N+1)，同日等额，卖出资金次日可用。允许按比例分配，不模拟整手、最低佣金与滑点。基准收益按沪深300同区间计算，超额收益为账户收益减基准收益；年化按 242 个交易日折算，夏普按日收益年化（无风险利率取 0），卡玛为年化收益除以最大回撤；资金利用率、平均持仓与费用拖累为逐日持仓市值占净值比例、持仓只数与扣费的账户口径均值。</p>
+        <p id="srMethod"></p>
+        <p>胜率按扣费后盈利笔数除以已平仓笔数计算。基准收益按沪深 300 同区间计算，超额收益为账户收益减基准收益。年化按 242 个交易日折算，夏普按日收益年化（无风险利率取 0），卡玛为年化收益除以最大回撤绝对值。</p>
         <p>优先采用归档限价，缺失时按板块及风险标记估算。同行强度剔除本股。月度与分段胜率按平仓日统计。样本门槛为至少 100 笔、50 只、20 个信号日，最大单日占比不超过 20%。历史表现不代表未来收益。</p>
       </details>
     </section>
   </div>
+  <dialog id="srVersionDialog" aria-labelledby="srVersionTitle">
+    <div class="sr-row"><h3 id="srVersionTitle">版本记录</h3><button type="button" id="srVersionClose" class="button secondary compact">关闭</button></div>
+    <div id="srVersions" role="status"></div>
+  </dialog>
   <dialog id="srDialog" aria-labelledby="srDialogTitle">
     <h3 id="srDialogTitle">管理组合</h3>
     <div id="srManager"></div>
     <label>组合名称 <input type="text" id="srName" maxlength="40" autocomplete="off"></label>
+    <label>修改说明 <input type="text" id="srReason" maxlength="100" placeholder="可选，记录调整依据" autocomplete="off"></label>
     <p id="srFeedback" role="alert"></p>
     <div class="sr-toolbar">
       <button type="button" id="srClose" class="button secondary compact">关闭</button>

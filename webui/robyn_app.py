@@ -1987,6 +1987,54 @@ def scoring_health(request: Request) -> Response:
         return _json_response({"available": False, "message": str(exc)}, status_code=500)
 
 
+@_native_get("/api/portfolio/cycles")
+def portfolio_cycles(request: Request) -> Response:
+    """投资组合与机会挖掘共用的历史研究对照。"""
+    from webui.services import cycle_research
+    try:
+        return _json_response(cycle_research.review(_query_value(request, "date", "")))
+    except ValueError as exc:
+        return _json_response({"available": False, "message": str(exc)}, status_code=400)
+
+
+@_native_get("/api/portfolio/reversal-compound")
+def portfolio_reversal_compound(request: Request) -> Response:
+    """只读反转重排的滚动账户和历史留出汇总。"""
+    from webui.services import reversal_compound
+    return _json_response(reversal_compound.review())
+
+
+@_native_get("/api/portfolio/regime-rotation")
+def portfolio_regime_rotation(request: Request) -> Response:
+    """按归档日期读取市场环境、模拟预算和历史对照。"""
+    from webui.services import reversal_compound
+    try:
+        return _json_response(reversal_compound.regime_review(_query_value(request, "date", "")))
+    except ValueError as exc:
+        return _json_response({"available": False, "message": str(exc)}, status_code=400)
+
+
+@_native_get("/api/portfolio/leader-trend")
+def portfolio_leader_trend(request: Request) -> Response:
+    """按日查看龙头与趋势研究中的模拟计划，不提交交易。"""
+    from webui.services import reversal_compound
+    try:
+        return _json_response(reversal_compound.leader_review(
+            _query_value(request, "date", ""), _query_value(request, "version", "default")))
+    except ValueError as exc:
+        return _json_response({"available": False, "message": str(exc)}, status_code=400)
+
+
+@_native_get("/api/opportunity/reversal")
+def opportunity_reversal(request: Request) -> Response:
+    """按名单日期复核已生成的强势反转研究结果。"""
+    from webui.services import reversal_opportunity
+    try:
+        return _json_response(reversal_opportunity.review(_query_value(request, "date", "")))
+    except ValueError as exc:
+        return _json_response({"available": False, "message": str(exc)}, status_code=400)
+
+
 @_native_get("/api/opportunity/horizons")
 def opportunity_horizons(request: Request) -> Response:
     """最近一次市场扫描的分周期榜，旧记录仅作离线复算。"""

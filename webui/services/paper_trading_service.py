@@ -15,6 +15,7 @@ BEGIN IMMEDIATE / COMMIT / ROLLBACK 保证原子。
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ DEFAULT_SETTINGS = {
     "transfer_fee": 0.00001,      # 过户费 万 0.1
     "initial_cash": 1_000_000.0,  # 起始资金
 }
+FOLLOW_EXECUTION = "paper_follow_execution_v1"
 
 
 def _bare(code) -> str:
@@ -55,6 +57,40 @@ def _load_daily(code):
 def _bar_day(bar) -> str:
     ts = bar["timestamps"]
     return ts.strftime("%Y-%m-%d") if hasattr(ts, "strftime") else str(ts)[:10]
+
+
+def _positive(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) and n > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _follow_block(order, bar, day, price, prior):
+    """跟单按委托时点判断能否成交。开盘不能借用日内高低价判断是否开板。"""
+    code, side = order["ts_code"], order["side"]
+    if not _positive(bar.get("volume")):
+        return "无成交量"
+    buy = side == "buy"
+    bound = _positive(bar.get("up_limit" if buy else "down_limit"))
+    if not bound:
+        # 除权日优先用当日正式参考价，不由收盘后的涨幅反推。
+        key = code + (".BJ" if code.startswith(("4", "8", "92")) else ".SH" if code.startswith("6") else ".SZ")
+        row = get_conn().execute("SELECT pre_close FROM market_daily WHERE ts_code=? AND trade_date=?",
+                                 (key, day.replace("-", ""))).fetchone()
+        ref = _positive(bar.get("pre_close")) or (row and _positive(row[0])) or prior
+        if not ref:
+            return ""
+        cap = 30 if key.endswith(".BJ") else 20 if code.startswith(("30", "68")) else 10
+        if cap == 10 and "ST" in (order.get("name") or "").upper():
+            cap = 5
+        bound = (round(ref*100) * (100 + (cap if buy else -cap)) + 50) // 100 / 100
+    if buy and price >= bound - 1e-6:
+        return "涨停未买入"
+    if not buy and price <= bound + 1e-6:
+        return "跌停顺延"
+    return ""
 
 
 class PaperTradingService:
@@ -163,6 +199,7 @@ class PaperTradingService:
         with self._txn() as conn:
             for table in ("paper_trade", "paper_order", "paper_position", "paper_equity_curve", "paper_account"):
                 conn.execute(f"DELETE FROM {table}")
+            conn.execute("DELETE FROM kv_cache WHERE namespace=?", (FOLLOW_EXECUTION,))
             conn.execute(
                 "INSERT INTO paper_account(id, initial_cash, cash, created_at, updated_at) "
                 "VALUES(1, ?, ?, ?, ?)",
@@ -336,7 +373,75 @@ class PaperTradingService:
                                  "pending", now_iso, trade_date, note=note or None)
         return self.get_order(oid)
 
-    def place_follow_order(self, key, code, side, price_type, *, name, qty=None, amount=None):
+    def _reserved_buys(self, conn):
+        """未成交的预算同样占现金。股数单缺报价时不能推算可用余额。"""
+        settings = self._settings()
+        reserved = {}
+        for row in conn.execute("""
+            SELECT o.ts_code, o.amount_budget, o.qty, o.limit_price, k.key
+            FROM paper_order o LEFT JOIN kv_cache k ON k.namespace=? AND k.key=CAST(o.id AS TEXT)
+            WHERE o.status='pending' AND o.side='buy'
+        """, (FOLLOW_EXECUTION,)):
+            code, budget, qty, price, managed = row
+            if qty:
+                if not price:
+                    return None
+                budget = price * qty
+            if not budget:
+                return None
+            # 组合按含费预算下单。普通金额单只含成交额，另留买入费用。
+            cost = budget if managed else budget + self._fees(budget, "buy", settings)
+            reserved[code] = reserved.get(code, 0.) + cost
+        return reserved
+
+    def follow_book(self, quotes):
+        """收盘分配用同日持仓和在途买单，待卖股票仍占用额度。"""
+        conn = get_conn()
+        cash = float(self.ensure_account()["cash"])
+        pending = self._reserved_buys(conn)
+        if pending is None:
+            raise ValueError("在途买单缺少金额或限价，无法核算可用余额")
+        held = {}
+        for code, qty, cost in conn.execute("SELECT ts_code,qty,avg_cost FROM paper_position WHERE qty>0"):
+            q = quotes.get(code)
+            close = getattr(q, "close", None)
+            held[code] = qty * (close or cost)
+        equity = cash + sum(held.values())
+        for code, amount in pending.items():
+            held[code] = held.get(code, 0.) + amount
+        return equity, max(0., cash - sum(pending.values())), held
+
+    def portfolio_orders(self, date):
+        """按委托恢复组合归属和当时的执行参数，避免切换版本改变已下单的退出规则。"""
+        rows = get_conn().execute("""
+            SELECT o.id, o.ts_code, o.name, o.created_at, o.created_date, o.status, o.amount_budget, k.payload
+            FROM paper_order o JOIN kv_cache k ON k.namespace=? AND k.key=CAST(o.id AS TEXT)
+            WHERE (? IS NULL OR o.created_date=?) AND o.side='buy' ORDER BY o.id
+        """, (FOLLOW_EXECUTION, date, date))
+        return [{**dict(row), 'execution': json.loads(row['payload'])} for row in rows]
+
+    def opportunity_restriction(self, date, filename):
+        """只读这份报告当时保存的市场证据，禁止用同日晚些时候的另一份扫描回填。"""
+        row = get_conn().execute("""
+            SELECT run_at,extra_json FROM opportunity_run
+            WHERE report_file=? AND run_date=? AND run_at<=? ORDER BY run_at DESC,id DESC LIMIT 1
+        """, (filename, date, self._now().isoformat())).fetchone()
+        if not row:
+            return ""
+        try:
+            extra = json.loads(row["extra_json"] or "{}")
+            market = (extra.get("horizons") or {}).get("market") or {}
+            if extra.get("market_regime") == "risk_off":
+                return "报告风险收缩，暂停跟单"
+            as_of = market.get("as_of")
+            # 盘中报告不读取尚未结束的当日收盘证据。
+            if as_of and (as_of > date or (as_of == date and row["run_at"][11:16] < "15:00")):
+                return ""
+            return str(market.get("restriction") or "")
+        except (ValueError, TypeError, AttributeError):
+            return ""
+
+    def place_follow_order(self, key, code, side, price_type, *, name, qty=None, amount=None, execution=None):
         """SQLite 写锁内去重，委托已写而跟单台账未保存时仍可恢复。"""
         if price_type not in ("open", "close"):
             raise ValueError("自动跟单仅支持开盘或收盘价委托")
@@ -348,8 +453,23 @@ class PaperTradingService:
             ).fetchone()
             if row:
                 return {**dict(row), "recovered": True}
-            return self.place_order(code, side, price_type, qty=qty, amount=amount,
-                                    name=name or code, note=marker)
+            if side == "buy" and amount:
+                reserved = self._reserved_buys(conn)
+                cash = self.ensure_account()["cash"]
+                required = amount if execution else amount + self._fees(amount, "buy", self._settings())
+                if reserved is None or sum(reserved.values()) + required > cash + 1e-9:
+                    return {"skipped": True, "note": "可用资金不足（含在途委托）"}
+                if code in reserved or conn.execute(
+                    "SELECT 1 FROM paper_position WHERE ts_code=? AND qty>0", (code,)
+                ).fetchone():
+                    return {"skipped": True, "note": "已有持仓或在途买单"}
+            order = self.place_order(code, side, price_type, qty=qty, amount=amount,
+                                     name=name or code, note=marker)
+            if execution:
+                conn.execute("INSERT INTO kv_cache(namespace,key,payload,updated_at) VALUES(?,?,?,?)",
+                             (FOLLOW_EXECUTION, str(order["id"]),
+                              json.dumps(execution, ensure_ascii=False, allow_nan=False), self._now_iso()))
+            return order
 
     def import_historical_buy(self, ts_code, *, name="", price=None, qty=None, trade_date=None,
                               note="历史买入导入") -> dict:
@@ -603,18 +723,43 @@ class PaperTradingService:
             "rejected_ids": rejected,
         }
 
+    @staticmethod
+    def _reject_unfilled(order, reason):
+        cursor = get_conn().execute("""
+            UPDATE paper_order SET status='rejected',note=COALESCE(note,'')||?
+            WHERE id=? AND status='pending'
+        """, (f"[{reason}]", order["id"]))
+        return "rejected" if cursor.rowcount else "skipped"
+
     def _settle_one(self, order, as_of, loader) -> str:
+        created = order["created_date"] or ""
+        follow = (order.get("note") or "").startswith(("自动跟单 ", "跟单到期 "))
+        follow_buy = follow and order["side"] == "buy"
+        def unfilled():
+            # 正常抓取延迟在当天可重试，日历已确认错过次交易日则释放冻结预算。
+            if follow_buy and self.trading_days(created, as_of) > 1:
+                return self._reject_unfilled(order, "已超过信号次交易日")
+            return "pending"
+
         try:
             df = loader(order["ts_code"])
         except Exception:
             df = None
         if df is None or len(df) == 0:
-            return "pending"
-        created = order["created_date"] or ""
+            return unfilled()
+        metadata = None
+        if follow:
+            saved = get_conn().execute("SELECT payload FROM kv_cache WHERE namespace=? AND key=?",
+                                       (FOLLOW_EXECUTION, str(order["id"]))).fetchone()
+            metadata = json.loads(saved[0]) if saved else None
+        prior = (metadata or {}).get("signal_price") if order["side"] == "buy" else None
+        prior_day = ""
         days = []
         for _, bar in df.iterrows():
             day = _bar_day(bar)
             if created and day <= created:   # created_date 之后(严格)才回放
+                if day > prior_day and _positive(bar.get("close")):
+                    prior_day, prior = day, float(bar["close"])
                 continue
             if day > as_of or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
                 continue
@@ -629,8 +774,23 @@ class PaperTradingService:
         for day, bar in days:
             price = self._match_price(order, bar)
             if price is not None and math.isfinite(price) and price > 0:
-                return self._fill_pending(order, float(price), day)
-        return "pending"
+                if follow:
+                    reason = _follow_block(order, bar, day, price, prior)
+                    if follow_buy:
+                        if self.trading_days(created, day) > 1:
+                            reason = "已超过信号次交易日"
+                        if reason:
+                            return self._reject_unfilled(order, reason)
+                    elif reason:
+                        prior = _positive(bar.get("close")) or prior
+                        continue
+                return self._fill_pending(order, float(price), day, metadata)
+        return unfilled()
+
+    @staticmethod
+    def trading_days(start, end):
+        return get_conn().execute("SELECT COUNT(*) FROM trade_calendar WHERE is_open=1 AND cal_date>? AND cal_date<=?",
+                                  (start.replace("-", ""), end.replace("-", ""))).fetchone()[0]
 
     def _match_price(self, order, bar) -> Optional[float]:
         pt = order["price_type"]
@@ -653,7 +813,7 @@ class PaperTradingService:
             return max(o, lim) if h >= lim else None         # 触价卖:高点触及才成,价取 max(open, limit)
         return None
 
-    def _fill_pending(self, order, price, day) -> str:
+    def _fill_pending(self, order, price, day, execution=None) -> str:
         """成交一张 pending 单:UPDATE 该单为 filled 并落账(复用 _apply_buy/_apply_sell)。"""
         order_id = order["id"]
         code = order["ts_code"]
@@ -661,12 +821,20 @@ class PaperTradingService:
         side = order["side"]
         s = self._settings()
         qty = order["qty"]
-        if qty in (None, "", 0) and order["amount_budget"]:
+        if execution:
+            from analysis.portfolio_execution import buy_lot, transaction_fees
+            policy, cost = execution["policy"], execution["cost"]
+            if side == "buy":
+                qty, fee = buy_lot(order["amount_budget"], price, policy, cost)
+            else:
+                fee = transaction_fees(qty * price, side, policy, cost)
+        elif qty in (None, "", 0) and order["amount_budget"]:
             qty = int(float(order["amount_budget"]) // (price * 100)) * 100
         qty = (int(qty) // 100) * 100 if qty else 0
         traded_at = f"{day} 09:30:00" if order["price_type"] == "open" else f"{day} 15:00:00"
         gross = price * qty
-        fee = self._fees(gross, side, s)
+        if not execution:
+            fee = self._fees(gross, side, s)
         # 行情获取可能很慢。拿到写锁后重新检查订单、余额和持仓，避免手动/后台重复成交。
         with self._txn() as conn:
             current = self.get_order(order_id)

@@ -26,6 +26,19 @@ def test_builtin_screen_uses_read_only_snapshot(market, isolated_price_db, monke
     first = result['stocks'][0]
     assert first['code'] == '600007' and first['name'] == '样本7'
     assert '资金持续流入' in first['reason'] and '样本板块' in first['reason']
+    assert result['legs'][0]['period'] == 3 and result['policy']['price_type'] == 'close'
+    assert result['frame']['day'] == market
+
+
+def test_six_strategy_template_and_saved_order_mode(market):
+    scan = screen_candidates('portfolio', dict(portfolio_id='adaptive'), market)
+    assert len(scan['legs']) == len(scan['frame']['signals']) == 6
+    assert scan['policy']['allocation'] == 'dynamic'
+    saved = research.dispatch(dict(action='save', name='独立买点', legs=scan['legs'],
+                                   policy=dict(price_type='open'), sort='main_net_wan'))['plan']
+    result = screen_candidates('portfolio', dict(portfolio_id=saved['id'], screen_sort='opp_score'), market)
+    assert result['policy']['price_type'] == 'open'
+    assert result['sort'] == 'main_net_wan'
 
 
 def test_saved_portfolio_resolves_current_legs_and_handles_deletion(market):
